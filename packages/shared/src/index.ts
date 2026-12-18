@@ -1,0 +1,42 @@
+export interface ApiResp<T = unknown> {
+  code: number
+  msg: string
+  data: T
+}
+
+export interface LoginResp {
+  token: string
+}
+
+export interface ContainerInfo {
+  id: string
+  name: string
+  image: string
+  state: string
+  status: string
+  created: number
+}
+
+export interface ImageInfo {
+  id: string
+  repoTags: string[]
+  repoDigests: string[]
+  size: number
+  created: number
+}
+
+export type UpdateCheckMap = Record<string, boolean>
+
+export type TaskStatus = 'running' | 'success' | 'error'
+
+export interface TaskInfo {
+  taskId: string
+  status: TaskStatus
+  logs: string[]
+  error?: string
+  createdAt: number
+}
+
+export interface VersionInfo {
+  version: string
+}

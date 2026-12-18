@@ -1,0 +1,101 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { api } from '../api'
+import { setToken } from '../auth'
+import { toast } from '../composables/toast'
+import type { LoginResp } from '@docker-update-panel/shared'
+
+const router = useRouter()
+const secretKey = ref('')
+const loading = ref(false)
+const errorText = ref('')
+
+async function submit() {
+  if (!secretKey.value) {
+    errorText.value = '请输入访问密码'
+    return
+  }
+  loading.value = true
+  errorText.value = ''
+  try {
+    const { token } = await api.post<LoginResp>('/api/auth', { secretKey: secretKey.value })
+    setToken(token)
+    toast.success('登录成功')
+    router.replace('/containers')
+  } catch (err) {
+    errorText.value = err instanceof Error ? err.message : '登录失败'
+  } finally {
+    loading.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="login-page">
+    <form class="login-card" @submit.prevent="submit">
+      <div class="login-logo">DC</div>
+      <h1>Docker 更新面板</h1>
+      <p class="login-sub">请输入部署时设置的 secretKey</p>
+      <input
+        v-model="secretKey"
+        class="input"
+        style="padding: 10px 12px; font-size: 14px"
+        type="password"
+        placeholder="访问密码"
+        autocomplete="current-password"
+      />
+      <div v-if="errorText" class="form-error">{{ errorText }}</div>
+      <button class="btn btn-primary btn-lg btn-block" type="submit" :disabled="loading">
+        <span v-if="loading" class="spinner" />
+        登录
+      </button>
+    </form>
+  </div>
+</template>
+
+<style scoped>
+.login-page {
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(600px circle at 15% 20%, rgba(79, 140, 255, 0.16), transparent 60%),
+    radial-gradient(500px circle at 85% 80%, rgba(122, 92, 255, 0.14), transparent 60%),
+    #101014;
+}
+.login-card {
+  width: 380px;
+  padding: 36px 32px 32px;
+  border-radius: 12px;
+  background: #17171c;
+  border: 1px solid var(--border);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.login-logo {
+  width: 46px;
+  height: 46px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #4f8cff, #7a5cff);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  color: #fff;
+  font-size: 16px;
+}
+.login-card h1 {
+  margin: 4px 0 0;
+  font-size: 20px;
+  color: #f3f4f6;
+}
+.login-sub {
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+</style>

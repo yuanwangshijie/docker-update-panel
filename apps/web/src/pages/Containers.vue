@@ -1,0 +1,264 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import type { ContainerInfo, TaskInfo } from '@docker-update-panel/shared'
+import { api } from '../api'
+import { formatTime } from '../utils/format'
+import Modal from '../components/Modal.vue'
+import { toast } from '../composables/toast'
+import { confirmDialog } from '../composables/confirm'
+
+const list = ref<ContainerInfo[]>([])
+const loading = ref(false)
+const keyword = ref('')
+
+const stateType: Record<string, 'default' | 'info' | 'success' | 'warning' | 'error'> = {
+  running: 'success',
+  exited: 'default',
+  paused: 'warning',
+  restarting: 'info',
+  created: 'info',
+  dead: 'error',
+}
+
+const filtered = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
+  if (!kw) return list.value
+  return list.value.filter((c) => c.name.toLowerCase().includes(kw) || c.image.toLowerCase().includes(kw))
+})
+
+async function load() {
+  loading.value = true
+  try {
+    list.value = await api.get<ContainerInfo[]>('/api/containers')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '加载失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+async function doAction(row: ContainerInfo, action: 'start' | 'stop' | 'restart') {
+  try {
+    await api.post(`/api/container/${row.id}/${action}`)
+    toast.success(action === 'start' ? '已启动' : action === 'stop' ? '已停止' : '已重启')
+    await load()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '操作失败')
+  }
+}
+
+async function remove(row: ContainerInfo) {
+  if (!(await confirmDialog({ title: '删除容器', content: `确定删除容器 ${row.name}？该操作不可恢复。`, danger: true }))) return
+  try {
+    await api.del(`/api/container/${row.id}`)
+    toast.success('容器已删除')
+    await load()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '删除失败')
+  }
+}
+
+// 重命名
+const renameVisible = ref(false)
+const renameTarget = ref<ContainerInfo | null>(null)
+const newName = ref('')
+const renameLoading = ref(false)
+
+function openRename(row: ContainerInfo) {
+  renameTarget.value = row
+  newName.value = row.name
+  renameVisible.value = true
+}
+
+async function submitRename() {
+  if (!renameTarget.value || !newName.value.trim()) return
+  renameLoading.value = true
+  try {
+    await api.post(`/api/container/${renameTarget.value.id}/rename`, { newName: newName.value.trim() })
+    toast.success('重命名成功')
+    renameVisible.value = false
+    await load()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '重命名失败')
+  } finally {
+    renameLoading.value = false
+  }
+}
+
+// 更新
+const updateVisible = ref(false)
+const updateTarget = ref<ContainerInfo | null>(null)
+const targetImage = ref('')
+const updateStarting = ref(false)
+const task = ref<TaskInfo | null>(null)
+const logBox = ref<HTMLElement | null>(null)
+let timer: ReturnType<typeof setInterval> | null = null
+
+function stopPolling() {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+}
+
+watch(updateVisible, (visible) => {
+  if (!visible) stopPolling()
+})
+
+function openUpdate(row: ContainerInfo) {
+  updateTarget.value = row
+  targetImage.value = row.image
+  task.value = null
+  updateVisible.value = true
+}
+
+async function scrollLog() {
+  await nextTick()
+  if (logBox.value) logBox.value.scrollTop = logBox.value.scrollHeight
+}
+
+function pollTask(taskId: string) {
+  stopPolling()
+  const tick = async () => {
+    try {
+      const t = await api.get<TaskInfo>(`/api/progress/${taskId}`)
+      task.value = t
+      await scrollLog()
+      if (t.status !== 'running') {
+        stopPolling()
+        if (t.status === 'success') {
+          toast.success('容器更新完成')
+          await load()
+        } else {
+          toast.error(t.error ?? '更新失败')
+        }
+      }
+    } catch (err) {
+      stopPolling()
+      toast.error(err instanceof Error ? err.message : '查询进度失败')
+    }
+  }
+  timer = setInterval(tick, 800)
+  void tick()
+}
+
+async function startUpdate() {
+  if (!updateTarget.value) return
+  updateStarting.value = true
+  try {
+    const { taskId } = await api.post<{ taskId: string }>(`/api/container/${updateTarget.value.id}/update`, {
+      imageNameAndTag: targetImage.value.trim() || undefined,
+    })
+    task.value = { taskId, status: 'running', logs: [], createdAt: Date.now() }
+    pollTask(taskId)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '提交更新失败')
+  } finally {
+    updateStarting.value = false
+  }
+}
+
+onMounted(load)
+onUnmounted(stopPolling)
+</script>
+
+<template>
+  <div class="page">
+    <div class="page-header">
+      <input v-model="keyword" class="input input-sm" style="max-width: 280px" placeholder="搜索容器名称或镜像" />
+      <button class="btn" :disabled="loading" @click="load">
+        <span v-if="loading" class="spinner" />
+        刷新
+      </button>
+    </div>
+
+    <div class="table-wrap">
+      <div v-if="loading && list.length === 0" class="empty">加载中...</div>
+      <div v-else-if="filtered.length === 0" class="empty">没有容器</div>
+      <div v-else class="table-scroll">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>名称</th>
+              <th>镜像</th>
+              <th>状态</th>
+              <th>状态详情</th>
+              <th>创建时间</th>
+              <th style="min-width: 320px">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in filtered" :key="row.id">
+              <td>
+                <div class="cell-main">{{ row.name }}</div>
+                <div class="cell-sub mono">{{ row.id.slice(0, 12) }}</div>
+              </td>
+              <td><span class="mono">{{ row.image }}</span></td>
+              <td>
+                <span class="tag" :class="`tag-${stateType[row.state] ?? 'default'}`">{{ row.state }}</span>
+              </td>
+              <td>
+                <span class="cell-ellipsis" :title="row.status" style="display: block">{{ row.status }}</span>
+              </td>
+              <td>{{ formatTime(row.created) }}</td>
+              <td>
+                <div class="actions">
+                  <button class="btn btn-sm btn-soft-primary" @click="openUpdate(row)">更新</button>
+                  <button v-if="row.state === 'running'" class="btn btn-sm btn-ghost" @click="doAction(row, 'stop')">停止</button>
+                  <button v-else class="btn btn-sm btn-soft-success" @click="doAction(row, 'start')">启动</button>
+                  <button class="btn btn-sm btn-ghost" @click="doAction(row, 'restart')">重启</button>
+                  <button class="btn btn-sm btn-ghost" @click="openRename(row)">重命名</button>
+                  <button class="btn btn-sm btn-ghost-danger" @click="remove(row)">删除</button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <Modal v-model:show="updateVisible" :title="`更新容器：${updateTarget?.name ?? ''}`" :width="640">
+      <div style="display: flex; flex-direction: column; gap: 14px">
+        <div class="form-field">
+          <label class="form-label">目标镜像（镜像名:标签，留空则重新拉取当前镜像）</label>
+          <input
+            v-model="targetImage"
+            class="input"
+            placeholder="例如 nginx:latest"
+            :disabled="task?.status === 'running'"
+          />
+        </div>
+        <div v-if="task">
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px">
+            <span class="form-label">更新进度</span>
+            <span
+              class="tag"
+              :class="task.status === 'running' ? 'tag-info' : task.status === 'success' ? 'tag-success' : 'tag-error'"
+            >
+              {{ task.status === 'running' ? '进行中' : task.status === 'success' ? '成功' : '失败' }}
+            </span>
+          </div>
+          <div ref="logBox" class="log-box">{{ task.logs.join('\n') || '等待日志...' }}</div>
+        </div>
+      </div>
+      <template #footer>
+        <button class="btn" @click="updateVisible = false">关闭</button>
+        <button class="btn btn-primary" :disabled="updateStarting || task?.status === 'running'" @click="startUpdate">
+          <span v-if="updateStarting" class="spinner" />
+          开始更新
+        </button>
+      </template>
+    </Modal>
+
+    <Modal v-model:show="renameVisible" title="重命名容器" :width="420">
+      <input v-model="newName" class="input" placeholder="新的容器名称" @keyup.enter="submitRename" />
+      <template #footer>
+        <button class="btn" @click="renameVisible = false">取消</button>
+        <button class="btn btn-primary" :disabled="renameLoading" @click="submitRename">
+          <span v-if="renameLoading" class="spinner" />
+          确定
+        </button>
+      </template>
+    </Modal>
+  </div>
+</template>

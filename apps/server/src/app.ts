@@ -1,0 +1,198 @@
+import { existsSync } from 'node:fs'
+import path from 'node:path'
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
+import jwt from '@fastify/jwt'
+import fastifyStatic from '@fastify/static'
+import type Docker from 'dockerode'
+import { z } from 'zod'
+import type { ContainerInfo, ImageInfo, TaskInfo } from '@docker-update-panel/shared'
+import type { AppConfig } from './config.js'
+import { dockerErrorMessage } from './docker.js'
+import { checkUpdates } from './registry.js'
+import { getTask, newTaskId, runTask } from './tasks.js'
+import { updateContainer } from './updater.js'
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    authenticate: (req: FastifyRequest, reply: FastifyReply) => Promise<void>
+  }
+}
+
+class HttpError extends Error {
+  constructor(public statusCode: number, message: string) {
+    super(message)
+  }
+}
+
+function ok<T>(data: T) {
+  return { code: 0, msg: 'ok', data }
+}
+
+function parse<T>(schema: z.ZodType<T>, data: unknown): T {
+  const r = schema.safeParse(data)
+  if (!r.success) throw new HttpError(400, r.error.issues[0]?.message ?? '参数错误')
+  return r.data
+}
+
+function toImageInfo(i: {
+  Id: string
+  RepoTags?: string[] | null
+  RepoDigests?: string[] | null
+  Size: number
+  Created: number
+}): ImageInfo {
+  return {
+    id: i.Id,
+    repoTags: i.RepoTags ?? [],
+    repoDigests: i.RepoDigests ?? [],
+    size: i.Size,
+    created: i.Created,
+  }
+}
+
+const IdParam = z.object({ id: z.string().min(1) })
+const LoginSchema = z.object({ secretKey: z.string().min(1, '请输入密码') })
+const RenameSchema = z.object({
+  newName: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/, '容器名称只能包含字母、数字、_ . -'),
+})
+const UpdateSchema = z.object({ imageNameAndTag: z.string().trim().min(1).optional() })
+const PruneSchema = z.object({ mode: z.enum(['dangling', 'unused']) })
+
+export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
+  const app = Fastify({ logger: { level: 'info' } })
+
+  app.register(jwt, { secret: config.secretKey })
+  app.decorate('authenticate', async (req: FastifyRequest, reply: FastifyReply) => {
+    try {
+      await req.jwtVerify()
+    } catch {
+      await reply.code(401).send({ code: 401, msg: '未登录或登录已过期' })
+    }
+  })
+  const auth = { preHandler: [app.authenticate] }
+
+  app.setErrorHandler((err, _req, reply) => {
+    if (err instanceof HttpError) {
+      return reply.code(err.statusCode).send({ code: err.statusCode, msg: err.message })
+    }
+    const status = (err as { statusCode?: number }).statusCode ?? 500
+    const code = status >= 400 && status < 600 ? status : 500
+    return reply.code(code).send({ code, msg: dockerErrorMessage(err) })
+  })
+
+  // 认证
+  app.post('/api/auth', async (req) => {
+    const body = parse(LoginSchema, req.body)
+    if (body.secretKey !== config.secretKey) throw new HttpError(401, '密码错误')
+    const token = app.jwt.sign({ sub: 'admin' }, { expiresIn: '7d' })
+    return ok({ token })
+  })
+
+  // 任务进度
+  app.get('/api/progress/:taskid', auth, async (req) => {
+    const { taskid } = req.params as { taskid: string }
+    const task = getTask(taskid)
+    if (!task) throw new HttpError(404, '任务不存在或已过期')
+    const data: TaskInfo = task
+    return ok(data)
+  })
+
+  // 容器
+  app.get('/api/containers', auth, async () => {
+    const list = await docker.listContainers({ all: true })
+    const data: ContainerInfo[] = list.map((c) => ({
+      id: c.Id,
+      name: (c.Names?.[0] ?? '').replace(/^\//, ''),
+      image: c.Image,
+      state: c.State,
+      status: c.Status,
+      created: c.Created,
+    }))
+    return ok(data)
+  })
+
+  for (const action of ['start', 'stop', 'restart'] as const) {
+    app.post(`/api/container/:id/${action}`, auth, async (req) => {
+      const { id } = parse(IdParam, req.params)
+      const container = docker.getContainer(id) as unknown as Record<string, () => Promise<unknown>>
+      await container[action]()
+      return ok({ id, action })
+    })
+  }
+
+  app.post('/api/container/:id/rename', auth, async (req) => {
+    const { id } = parse(IdParam, req.params)
+    const { newName } = parse(RenameSchema, req.body)
+    await docker.getContainer(id).rename({ name: newName })
+    return ok({ id, newName })
+  })
+
+  app.delete('/api/container/:id', auth, async (req) => {
+    const { id } = parse(IdParam, req.params)
+    const container = docker.getContainer(id)
+    try {
+      const info = await container.inspect()
+      if (info.State?.Running) await container.stop({ t: 10 })
+    } catch (err) {
+      if ((err as { statusCode?: number }).statusCode !== 404) throw err
+    }
+    await container.remove({ force: true })
+    return ok({ id })
+  })
+
+  app.post('/api/container/:id/update', auth, async (req) => {
+    const { id } = parse(IdParam, req.params)
+    const body = parse(UpdateSchema, req.body ?? {})
+    const container = docker.getContainer(id)
+    await container.inspect()
+    const taskId = newTaskId()
+    runTask(taskId, (log) => updateContainer(docker, id, body.imageNameAndTag, log))
+    return ok({ taskId })
+  })
+
+  // 镜像
+  app.get('/api/images', auth, async () => {
+    const list = await docker.listImages({ all: false })
+    return ok(list.map(toImageInfo))
+  })
+
+  app.get('/api/images/check', auth, async () => {
+    const list = await docker.listImages({ all: false })
+    const result = await checkUpdates(list.map(toImageInfo))
+    return ok(result)
+  })
+
+  app.delete('/api/image/:id', auth, async (req) => {
+    const { id } = parse(IdParam, req.params)
+    const query = req.query as { force?: string }
+    await docker.getImage(id).remove({ force: query.force === 'true' })
+    return ok({ id })
+  })
+
+  app.post('/api/images/prune', auth, async (req) => {
+    const { mode } = parse(PruneSchema, req.body)
+    const filters = mode === 'dangling' ? { dangling: ['true'] } : {}
+    const res = (await docker.pruneImages({ filters } as never)) as
+      | { SpaceReclaimed?: number; ImagesDeleted?: unknown[] }
+      | undefined
+    return ok({ reclaimed: res?.SpaceReclaimed ?? 0, deleted: res?.ImagesDeleted ?? [] })
+  })
+
+  // 版本
+  app.get('/api/version', auth, async () => {
+    return ok({ version: config.version })
+  })
+
+  // 生产环境托管前端静态文件
+  if (config.webDist && existsSync(path.join(config.webDist, 'index.html'))) {
+    app.register(fastifyStatic, { root: config.webDist })
+    app.setNotFoundHandler((req, reply) => {
+      if (req.raw.url?.startsWith('/api')) {
+        return reply.code(404).send({ code: 404, msg: '接口不存在' })
+      }
+      return reply.sendFile('index.html')
+    })
+  }
+
+  return app
+}

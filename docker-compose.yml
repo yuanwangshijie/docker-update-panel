@@ -1,0 +1,13 @@
+services:
+  docker-update-panel:
+    build: .
+    image: docker-update-panel:latest
+    container_name: docker-update-panel
+    restart: always
+    ports:
+      - 25173:25173
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - TZ=Asia/Shanghai
+      - secretKey=${secretKey:?请复制 .env.example 为 .env 并设置 secretKey}
