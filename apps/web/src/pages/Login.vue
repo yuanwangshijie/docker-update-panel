@@ -62,35 +62,43 @@ async function submit() {
 
 <style scoped>
 .login-page {
-  height: 100vh;
+  min-height: 100vh;
+  padding: 16px;
   display: flex;
   align-items: center;
   justify-content: center;
   background:
     radial-gradient(600px circle at 15% 20%, rgba(79, 140, 255, 0.16), transparent 60%),
     radial-gradient(500px circle at 85% 80%, rgba(122, 92, 255, 0.14), transparent 60%),
-    #101014;
+    #0e0e13;
 }
 .login-card {
-  width: 380px;
+  width: 100%;
+  max-width: 380px;
   padding: 36px 32px 32px;
-  border-radius: 12px;
-  background: #17171c;
-  border: 1px solid var(--border);
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+  border-radius: 16px;
+  background: linear-gradient(170deg, rgba(255, 255, 255, 0.04), transparent 45%), #17171f;
+  border: 1px solid var(--border-light);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
 .login-logo {
-  width: 46px;
-  height: 46px;
-  border-radius: 12px;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
   background: linear-gradient(135deg, #4f8cff, #7a5cff);
   display: flex;
   align-items: center;
   justify-content: center;
   color: #fff;
+  box-shadow: 0 8px 22px rgba(79, 140, 255, 0.35);
+}
+@media (max-width: 420px) {
+  .login-card {
+    padding: 28px 20px 24px;
+  }
 }
 .login-card h1 {
   margin: 4px 0 0;

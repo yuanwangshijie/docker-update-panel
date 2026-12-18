@@ -194,13 +194,16 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
     const body = parse(UpdateSchema, req.body ?? {})
     const container = docker.getContainer(id)
     const info = (await container.inspect()) as unknown as SelfInspectInfo & { Config: { Image: string } }
+    const image = body.imageNameAndTag?.trim() || info.Config.Image
+    if (image.startsWith('sha256:')) {
+      throw new HttpError(400, '当前容器镜像以镜像 ID 记录，请在目标镜像中填写完整镜像名:标签')
+    }
     const taskId = newTaskId()
     if (isSelfContainer(info)) {
-      const image = body.imageNameAndTag?.trim() || info.Config.Image
       runTask(taskId, (log) => selfUpdate(docker, info, image, log))
       return ok({ taskId, self: true })
     }
-    runTask(taskId, (log) => updateContainer(docker, id, body.imageNameAndTag, log))
+    runTask(taskId, (log) => updateContainer(docker, id, image, log))
     return ok({ taskId })
   })
 

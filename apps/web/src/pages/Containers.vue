@@ -16,6 +16,7 @@ const filter = ref<'all' | 'updatable'>('all')
 
 const canUpdate = (row: ContainerInfo) => checkMap.value[row.id] === true
 const updatableCount = computed(() => list.value.filter(canUpdate).length)
+const runningCount = computed(() => list.value.filter((c) => c.state === 'running').length)
 
 const stateType: Record<string, 'default' | 'info' | 'success' | 'warning' | 'error'> = {
   running: 'success',
@@ -130,7 +131,7 @@ watch(updateVisible, (visible) => {
 
 function openUpdate(row: ContainerInfo) {
   updateTarget.value = row
-  targetImage.value = row.image
+  targetImage.value = row.image.startsWith('sha256:') ? '' : row.image
   task.value = null
   selfUpdating.value = false
   restarting.value = false
@@ -209,6 +210,21 @@ onUnmounted(stopPolling)
       </button>
     </div>
 
+    <div class="stats">
+      <div class="stat">
+        <span class="stat-label">容器总数</span>
+        <span class="stat-value">{{ list.length }}</span>
+      </div>
+      <div class="stat">
+        <span class="stat-label">运行中</span>
+        <span class="stat-value stat-success">{{ runningCount }}</span>
+      </div>
+      <div class="stat">
+        <span class="stat-label">可更新</span>
+        <span class="stat-value stat-primary">{{ updatableCount }}</span>
+      </div>
+    </div>
+
     <div class="toolbar" style="margin-bottom: 12px">
       <button class="btn btn-sm" :class="filter === 'all' ? 'btn-primary' : ''" @click="filter = 'all'">
         全部 ({{ list.length }})
@@ -280,7 +296,11 @@ onUnmounted(stopPolling)
           <input
             v-model="targetImage"
             class="input"
-            placeholder="例如 nginx:latest"
+            :placeholder="
+              updateTarget?.image.startsWith('sha256:')
+                ? '当前镜像以 ID 记录，请填写完整镜像名:标签，如 ghcr.io/owner/app:latest'
+                : '例如 nginx:latest'
+            "
             :disabled="task?.status === 'running' || restarting"
           />
         </div>

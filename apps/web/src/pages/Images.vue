@@ -10,6 +10,7 @@ const list = ref<ImageInfo[]>([])
 const loading = ref(false)
 const filter = ref<'all' | 'unused'>('all')
 const unusedCount = computed(() => list.value.filter((img) => img.containers === 0).length)
+const usedCount = computed(() => list.value.filter((img) => img.containers > 0).length)
 const filtered = computed(() => (filter.value === 'unused' ? list.value.filter((img) => img.containers === 0) : list.value))
 
 async function load() {
@@ -66,6 +67,21 @@ onMounted(load)
         <span v-if="loading" class="spinner" />
         刷新
       </button>
+    </div>
+
+    <div class="stats">
+      <div class="stat">
+        <span class="stat-label">镜像总数</span>
+        <span class="stat-value">{{ list.length }}</span>
+      </div>
+      <div class="stat">
+        <span class="stat-label">使用中</span>
+        <span class="stat-value stat-success">{{ usedCount }}</span>
+      </div>
+      <div class="stat">
+        <span class="stat-label">未使用</span>
+        <span class="stat-value stat-warning">{{ unusedCount }}</span>
+      </div>
     </div>
 
     <div class="toolbar" style="margin-bottom: 12px">
