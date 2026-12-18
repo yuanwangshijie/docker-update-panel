@@ -7,7 +7,7 @@ async function main() {
   const docker = createDocker(process.env.DOCKER_HOST ?? '')
   const log = (msg: string) => console.log(`[selfupdate] ${msg}`)
   // 等待父容器把响应写回后再停止它
-  await new Promise((resolve) => setTimeout(resolve, 1500))
+  await new Promise((resolve) => setTimeout(resolve, 2000))
   await updateContainer(docker, containerId, image, log, { skipPull: true })
 }
 

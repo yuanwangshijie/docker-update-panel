@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
@@ -64,11 +64,30 @@ const PruneSchema = z.object({ mode: z.enum(['dangling', 'unused']) })
 interface SelfInspectInfo {
   Id: string
   Mounts?: { Destination: string; Source: string }[]
+  Config?: { Hostname?: string; Image?: string }
+}
+
+// 优先从 mountinfo 解析容器完整 ID，兼容自定义 hostname；否则回退到默认的短 ID hostname
+function getSelfIdentity(): { fullId?: string; shortId?: string } {
+  try {
+    const mountinfo = readFileSync('/proc/self/mountinfo', 'utf8')
+    const match = mountinfo.match(/\/containers\/([0-9a-f]{64})\//)
+    if (match) return { fullId: match[1] }
+  } catch {
+    // 非 Linux 环境忽略
+  }
+  const hostname = os.hostname()
+  if (/^[0-9a-f]{12}$/.test(hostname)) return { shortId: hostname }
+  return {}
 }
 
 function isSelfContainer(info: SelfInspectInfo): boolean {
-  const hostname = os.hostname()
-  return /^[0-9a-f]{12}$/.test(hostname) && info.Id.startsWith(hostname)
+  const { fullId, shortId } = getSelfIdentity()
+  if (fullId && info.Id === fullId) return true
+  if (shortId && info.Id.startsWith(shortId)) return true
+  // 兜底：自定义 hostname 时按 hostname 匹配
+  const hostname = info.Config?.Hostname
+  return Boolean(hostname && hostname === os.hostname())
 }
 
 // 面板自身无法在停止自己后继续重建，改由挂载 docker.sock 的辅助容器完成替换
@@ -87,6 +106,7 @@ async function selfUpdate(docker: Docker, info: SelfInspectInfo, image: string, 
   if (!socketMount?.Source) throw new Error('未检测到 /var/run/docker.sock 挂载，无法自动更新面板自身')
   log('启动更新辅助容器...')
   const helper = await docker.createContainer({
+    name: `dup-selfupdate-helper-${Date.now()}`,
     Image: image,
     Entrypoint: ['node'],
     Cmd: ['dist/selfupdate.js', info.Id, image],
@@ -96,6 +116,13 @@ async function selfUpdate(docker: Docker, info: SelfInspectInfo, image: string, 
     },
   })
   await helper.start()
+  // 辅助容器启动后会先等待再停止本容器，这里短暂确认它没有立即退出
+  await new Promise((resolve) => setTimeout(resolve, 1200))
+  const alive = await helper
+    .inspect()
+    .then(() => true)
+    .catch(() => false)
+  if (!alive) throw new Error('更新辅助容器启动后立即退出，请确认目标镜像包含自更新脚本（需新版本镜像）')
   log('辅助容器已启动，面板容器即将停止并由新容器接管')
   log('面板更新完成后请手动刷新页面')
   return true
