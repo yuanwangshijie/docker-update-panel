@@ -75,7 +75,7 @@ function buildCreateOptions(info: InspectInfo, image: string) {
   return options as any
 }
 
-function pullImage(docker: Docker, ref: string, log: TaskLog): Promise<void> {
+export function pullImage(docker: Docker, ref: string, log: TaskLog): Promise<void> {
   return new Promise((resolve, reject) => {
     docker.pull(ref, {}, (err: Error | null, stream?: NodeJS.ReadableStream) => {
       if (err) return reject(err)
@@ -121,6 +121,7 @@ export async function updateContainer(
   containerId: string,
   targetImage: string | undefined,
   log: TaskLog,
+  options: { skipPull?: boolean } = {},
 ): Promise<void> {
   const container = docker.getContainer(containerId)
   const info = (await container.inspect()) as InspectInfo
@@ -130,9 +131,11 @@ export async function updateContainer(
   log(`容器: ${name}`)
   log(`目标镜像: ${image}`)
 
-  log('拉取新镜像...')
-  await pullImage(docker, image, log)
-  log('镜像拉取完成')
+  if (!options.skipPull) {
+    log('拉取新镜像...')
+    await pullImage(docker, image, log)
+    log('镜像拉取完成')
+  }
 
   if (wasRunning) {
     log('停止旧容器...')
@@ -182,5 +185,31 @@ export async function updateContainer(
   } catch (e) {
     log(`警告: 旧容器 ${oldName} 清理失败，请手动删除: ${e instanceof Error ? e.message : String(e)}`)
   }
+
+  await pruneUnused(docker, log)
   log('更新完成')
+}
+
+// 清理悬空镜像与构建缓存
+async function pruneUnused(docker: Docker, log: TaskLog): Promise<void> {
+  try {
+    log('清理悬空镜像与构建缓存...')
+    let reclaimed = 0
+    const images = (await docker.pruneImages({ filters: { dangling: ['true'] } } as never)) as
+      | { SpaceReclaimed?: number }
+      | undefined
+    reclaimed += images?.SpaceReclaimed ?? 0
+    const builder = (await docker.pruneBuilder({} as never)) as { SpaceReclaimed?: number } | undefined
+    reclaimed += builder?.SpaceReclaimed ?? 0
+    log(`清理完成，释放 ${formatSize(reclaimed)}`)
+  } catch (e) {
+    log(`警告: 清理失败: ${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+
+function formatSize(bytes: number): string {
+  if (!bytes) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
+  return `${(bytes / 1024 ** i).toFixed(i === 0 ? 0 : 1)} ${units[i]}`
 }

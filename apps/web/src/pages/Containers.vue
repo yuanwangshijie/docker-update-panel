@@ -112,6 +112,8 @@ const updateTarget = ref<ContainerInfo | null>(null)
 const targetImage = ref('')
 const updateStarting = ref(false)
 const task = ref<TaskInfo | null>(null)
+const selfUpdating = ref(false)
+const restarting = ref(false)
 const logBox = ref<HTMLElement | null>(null)
 let timer: ReturnType<typeof setInterval> | null = null
 
@@ -130,6 +132,8 @@ function openUpdate(row: ContainerInfo) {
   updateTarget.value = row
   targetImage.value = row.image
   task.value = null
+  selfUpdating.value = false
+  restarting.value = false
   updateVisible.value = true
 }
 
@@ -147,7 +151,10 @@ function pollTask(taskId: string) {
       await scrollLog()
       if (t.status !== 'running') {
         stopPolling()
-        if (t.status === 'success') {
+        if (selfUpdating.value && t.status === 'success') {
+          restarting.value = true
+          toast.info('面板正在重启更新，请稍后手动刷新页面')
+        } else if (t.status === 'success') {
           toast.success('容器更新完成')
           await load()
         } else {
@@ -156,7 +163,12 @@ function pollTask(taskId: string) {
       }
     } catch (err) {
       stopPolling()
-      toast.error(err instanceof Error ? err.message : '查询进度失败')
+      if (selfUpdating.value) {
+        restarting.value = true
+        toast.info('面板正在重启更新，请稍后手动刷新页面')
+      } else {
+        toast.error(err instanceof Error ? err.message : '查询进度失败')
+      }
     }
   }
   timer = setInterval(tick, 800)
@@ -167,11 +179,13 @@ async function startUpdate() {
   if (!updateTarget.value) return
   updateStarting.value = true
   try {
-    const { taskId } = await api.post<{ taskId: string }>(`/api/container/${updateTarget.value.id}/update`, {
+    const res = await api.post<{ taskId: string; self?: boolean }>(`/api/container/${updateTarget.value.id}/update`, {
       imageNameAndTag: targetImage.value.trim() || undefined,
     })
-    task.value = { taskId, status: 'running', logs: [], createdAt: Date.now() }
-    pollTask(taskId)
+    selfUpdating.value = res.self === true
+    restarting.value = false
+    task.value = { taskId: res.taskId, status: 'running', logs: [], createdAt: Date.now() }
+    pollTask(res.taskId)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '提交更新失败')
   } finally {
@@ -267,7 +281,7 @@ onUnmounted(stopPolling)
             v-model="targetImage"
             class="input"
             placeholder="例如 nginx:latest"
-            :disabled="task?.status === 'running'"
+            :disabled="task?.status === 'running' || restarting"
           />
         </div>
         <div v-if="task">
@@ -275,9 +289,17 @@ onUnmounted(stopPolling)
             <span class="form-label">更新进度</span>
             <span
               class="tag"
-              :class="task.status === 'running' ? 'tag-info' : task.status === 'success' ? 'tag-success' : 'tag-error'"
+              :class="
+                restarting
+                  ? 'tag-warning'
+                  : task.status === 'running'
+                    ? 'tag-info'
+                    : task.status === 'success'
+                      ? 'tag-success'
+                      : 'tag-error'
+              "
             >
-              {{ task.status === 'running' ? '进行中' : task.status === 'success' ? '成功' : '失败' }}
+              {{ restarting ? '面板重启中' : task.status === 'running' ? '进行中' : task.status === 'success' ? '成功' : '失败' }}
             </span>
           </div>
           <div ref="logBox" class="log-box">{{ task.logs.join('\n') || '等待日志...' }}</div>
@@ -285,7 +307,11 @@ onUnmounted(stopPolling)
       </div>
       <template #footer>
         <button class="btn" @click="updateVisible = false">关闭</button>
-        <button class="btn btn-primary" :disabled="updateStarting || task?.status === 'running'" @click="startUpdate">
+        <button
+          class="btn btn-primary"
+          :disabled="updateStarting || task?.status === 'running' || restarting"
+          @click="startUpdate"
+        >
           <span v-if="updateStarting" class="spinner" />
           开始更新
         </button>

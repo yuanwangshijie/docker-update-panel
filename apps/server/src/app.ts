@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
 import jwt from '@fastify/jwt'
@@ -9,8 +10,8 @@ import type { ContainerInfo, ImageInfo, TaskInfo } from '@docker-update-panel/sh
 import type { AppConfig } from './config.js'
 import { dockerErrorMessage } from './docker.js'
 import { checkUpdates } from './registry.js'
-import { getTask, newTaskId, runTask } from './tasks.js'
-import { updateContainer } from './updater.js'
+import { getTask, newTaskId, runTask, type TaskLog } from './tasks.js'
+import { pullImage, updateContainer } from './updater.js'
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -59,6 +60,39 @@ const RenameSchema = z.object({
 })
 const UpdateSchema = z.object({ imageNameAndTag: z.string().trim().min(1).optional() })
 const PruneSchema = z.object({ mode: z.enum(['dangling', 'unused']) })
+
+interface SelfInspectInfo {
+  Id: string
+  Mounts?: { Destination: string; Source: string }[]
+}
+
+function isSelfContainer(info: SelfInspectInfo): boolean {
+  const hostname = os.hostname()
+  return /^[0-9a-f]{12}$/.test(hostname) && info.Id.startsWith(hostname)
+}
+
+// 面板自身无法在停止自己后继续重建，改由挂载 docker.sock 的辅助容器完成替换
+async function selfUpdate(docker: Docker, info: SelfInspectInfo, image: string, log: TaskLog): Promise<void> {
+  log('检测到更新面板自身，将使用辅助容器完成更新')
+  log('拉取新镜像...')
+  await pullImage(docker, image, log)
+  log('镜像拉取完成')
+  const socketMount = info.Mounts?.find((m) => m.Destination === '/var/run/docker.sock')
+  if (!socketMount?.Source) throw new Error('未检测到 /var/run/docker.sock 挂载，无法自动更新面板自身')
+  log('启动更新辅助容器...')
+  const helper = await docker.createContainer({
+    Image: image,
+    Entrypoint: ['node'],
+    Cmd: ['dist/selfupdate.js', info.Id, image],
+    HostConfig: {
+      AutoRemove: true,
+      Binds: [`${socketMount.Source}:/var/run/docker.sock`],
+    },
+  })
+  await helper.start()
+  log('辅助容器已启动，面板容器即将停止并由新容器接管')
+  log('面板更新完成后请手动刷新页面')
+}
 
 export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
   const app = Fastify({ logger: { level: 'info' } })
@@ -159,8 +193,13 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
     const { id } = parse(IdParam, req.params)
     const body = parse(UpdateSchema, req.body ?? {})
     const container = docker.getContainer(id)
-    await container.inspect()
+    const info = (await container.inspect()) as unknown as SelfInspectInfo & { Config: { Image: string } }
     const taskId = newTaskId()
+    if (isSelfContainer(info)) {
+      const image = body.imageNameAndTag?.trim() || info.Config.Image
+      runTask(taskId, (log) => selfUpdate(docker, info, image, log))
+      return ok({ taskId, self: true })
+    }
     runTask(taskId, (log) => updateContainer(docker, id, body.imageNameAndTag, log))
     return ok({ taskId })
   })

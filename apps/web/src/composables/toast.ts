@@ -2,7 +2,7 @@ import { reactive } from 'vue'
 
 export interface ToastItem {
   id: number
-  type: 'success' | 'error'
+  type: 'success' | 'error' | 'info'
   text: string
 }
 
@@ -22,4 +22,5 @@ function push(type: ToastItem['type'], text: string) {
 export const toast = {
   success: (text: string) => push('success', text),
   error: (text: string) => push('error', text),
+  info: (text: string) => push('info', text),
 }
