@@ -10,7 +10,6 @@ const router = useRouter()
 const menu = [
   { label: '容器管理', path: '/containers', icon: 'cube' as const },
   { label: '镜像管理', path: '/images', icon: 'images' as const },
-  { label: '设置', path: '/settings', icon: 'settings' as const },
 ]
 
 const title = computed(() => (route.meta.title as string | undefined) ?? '')

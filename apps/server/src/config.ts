@@ -4,7 +4,6 @@ export interface AppConfig {
   secretKey: string
   dockerHost: string
   webDist: string
-  version: string
 }
 
 export function loadConfig(): AppConfig {
@@ -18,6 +17,5 @@ export function loadConfig(): AppConfig {
     secretKey,
     dockerHost: process.env.DOCKER_HOST ?? '',
     webDist: process.env.WEB_DIST ?? '',
-    version: process.env.APP_VERSION ?? '0.1.0',
   }
 }

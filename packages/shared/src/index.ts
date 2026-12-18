@@ -38,7 +38,3 @@ export interface TaskInfo {
   error?: string
   createdAt: number
 }
-
-export interface VersionInfo {
-  version: string
-}

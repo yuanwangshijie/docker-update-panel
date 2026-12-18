@@ -187,11 +187,6 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
     return ok({ reclaimed: res?.SpaceReclaimed ?? 0, deleted: res?.ImagesDeleted ?? [] })
   })
 
-  // 版本
-  app.get('/api/version', auth, async () => {
-    return ok({ version: config.version })
-  })
-
   // 生产环境托管前端静态文件
   if (config.webDist && existsSync(path.join(config.webDist, 'index.html'))) {
     app.register(fastifyStatic, { root: config.webDist })

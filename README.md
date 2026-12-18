@@ -45,7 +45,6 @@ pnpm --filter @docker-update-panel/web dev
 | `PORT` | 监听端口 | `3000`（容器内 `25173`） |
 | `DOCKER_HOST` | Docker 地址，如 `unix:///var/run/docker.sock` | 平台默认 |
 | `WEB_DIST` | 前端产物目录 | `../../web/dist` |
-| `APP_VERSION` | 展示用版本号 | `0.1.0` |
 
 ## 部署
 
@@ -92,7 +91,3 @@ docker run -d --name docker-update-panel --restart always \
 ```
 
 访问 http://服务器IP:25173 。
-
-## 说明
-
-- 更新面板自身：重新拉取镜像并重建本面板容器即可，无需挂载数据目录。

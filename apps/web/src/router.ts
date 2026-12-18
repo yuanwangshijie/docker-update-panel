@@ -12,7 +12,6 @@ export const router = createRouter({
         { path: '', redirect: '/containers' },
         { path: 'containers', name: 'containers', component: () => import('./pages/Containers.vue'), meta: { title: '容器管理' } },
         { path: 'images', name: 'images', component: () => import('./pages/Images.vue'), meta: { title: '镜像管理' } },
-        { path: 'settings', name: 'settings', component: () => import('./pages/Settings.vue'), meta: { title: '设置' } },
       ],
     },
   ],
