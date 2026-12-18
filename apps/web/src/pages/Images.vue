@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import type { ImageInfo, UpdateCheckMap } from '@docker-update-panel/shared'
+import type { ImageInfo } from '@docker-update-panel/shared'
 import { api } from '../api'
 import { formatBytes, formatTime } from '../utils/format'
 import { toast } from '../composables/toast'
@@ -8,9 +8,9 @@ import { confirmDialog } from '../composables/confirm'
 
 const list = ref<ImageInfo[]>([])
 const loading = ref(false)
-const checking = ref(false)
-const checkMap = ref<UpdateCheckMap>({})
-const updatable = computed(() => Object.values(checkMap.value).filter(Boolean).length)
+const filter = ref<'all' | 'unused'>('all')
+const unusedCount = computed(() => list.value.filter((img) => img.containers === 0).length)
+const filtered = computed(() => (filter.value === 'unused' ? list.value.filter((img) => img.containers === 0) : list.value))
 
 async function load() {
   loading.value = true
@@ -20,18 +20,6 @@ async function load() {
     toast.error(err instanceof Error ? err.message : '加载失败')
   } finally {
     loading.value = false
-  }
-}
-
-async function checkUpdates() {
-  checking.value = true
-  try {
-    checkMap.value = await api.get<UpdateCheckMap>('/api/images/check')
-    toast.success(updatable.value > 0 ? `检测完成，${updatable.value} 个镜像可更新` : '检测完成，全部镜像已是最新')
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : '检测失败')
-  } finally {
-    checking.value = false
   }
 }
 
@@ -71,10 +59,6 @@ onMounted(load)
   <div class="page">
     <div class="page-header">
       <div class="toolbar">
-        <button class="btn btn-primary" :disabled="checking" @click="checkUpdates">
-          <span v-if="checking" class="spinner" />
-          检测更新
-        </button>
         <button class="btn" @click="prune('dangling')">清理无标签镜像</button>
         <button class="btn" @click="prune('unused')">清理未使用镜像</button>
       </div>
@@ -84,9 +68,20 @@ onMounted(load)
       </button>
     </div>
 
+    <div class="toolbar" style="margin-bottom: 12px">
+      <button class="btn btn-sm" :class="filter === 'all' ? 'btn-primary' : ''" @click="filter = 'all'">
+        全部 ({{ list.length }})
+      </button>
+      <button class="btn btn-sm" :class="filter === 'unused' ? 'btn-primary' : ''" @click="filter = 'unused'">
+        未使用 ({{ unusedCount }})
+      </button>
+    </div>
+
     <div class="table-wrap">
       <div v-if="loading && list.length === 0" class="empty">加载中...</div>
-      <div v-else-if="list.length === 0" class="empty">没有镜像</div>
+      <div v-else-if="filtered.length === 0" class="empty">
+        {{ filter === 'unused' ? '没有未使用的镜像' : '没有镜像' }}
+      </div>
       <div v-else class="table-scroll">
         <table class="table">
           <thead>
@@ -95,12 +90,12 @@ onMounted(load)
               <th>镜像 ID</th>
               <th>大小</th>
               <th>创建时间</th>
-              <th>更新状态</th>
+              <th>使用状态</th>
               <th>操作</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="row in list" :key="row.id">
+            <tr v-for="row in filtered" :key="row.id">
               <td>
                 <template v-if="tagsOf(row).length">
                   <div v-for="t in tagsOf(row)" :key="t" class="mono">{{ t }}</div>
@@ -111,9 +106,8 @@ onMounted(load)
               <td>{{ formatBytes(row.size) }}</td>
               <td>{{ formatTime(row.created) }}</td>
               <td>
-                <span v-if="checkMap[row.id] === undefined" class="text-muted">未检测</span>
-                <span v-else class="tag" :class="checkMap[row.id] ? 'tag-success' : 'tag-default'">
-                  {{ checkMap[row.id] ? '可更新' : '最新' }}
+                <span class="tag" :class="row.containers > 0 ? 'tag-info' : 'tag-default'">
+                  {{ row.containers > 0 ? `使用中 (${row.containers})` : '未使用' }}
                 </span>
               </td>
               <td>

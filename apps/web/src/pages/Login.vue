@@ -34,7 +34,13 @@ async function submit() {
 <template>
   <div class="login-page">
     <form class="login-card" @submit.prevent="submit">
-      <div class="login-logo">DC</div>
+      <div class="login-logo">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor" aria-hidden="true">
+          <path
+            d="M20.5 5A2.5 2.5 0 0 0 18 7.5 2.5 2.5 0 0 0 15.5 5H12v2a3 3 0 0 0 3 3h1.5v1.5H15A4.5 4.5 0 0 1 10.5 7V5H4a4 4 0 0 0-4 4v6a4 4 0 0 0 4 4h11a4 4 0 0 0 4-4v-5h2a3 3 0 0 0 3-3V5Z"
+          />
+        </svg>
+      </div>
       <h1>Docker 更新面板</h1>
       <p class="login-sub">请输入部署时设置的 secretKey</p>
       <input
@@ -84,9 +90,7 @@ async function submit() {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-weight: 700;
   color: #fff;
-  font-size: 16px;
 }
 .login-card h1 {
   margin: 4px 0 0;

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import type { ContainerInfo, TaskInfo } from '@docker-update-panel/shared'
+import type { ContainerInfo, TaskInfo, UpdateCheckMap } from '@docker-update-panel/shared'
 import { api } from '../api'
 import { formatTime } from '../utils/format'
 import Modal from '../components/Modal.vue'
@@ -9,7 +9,13 @@ import { confirmDialog } from '../composables/confirm'
 
 const list = ref<ContainerInfo[]>([])
 const loading = ref(false)
+const checking = ref(false)
 const keyword = ref('')
+const checkMap = ref<UpdateCheckMap>({})
+const filter = ref<'all' | 'updatable'>('all')
+
+const canUpdate = (row: ContainerInfo) => checkMap.value[row.id] === true
+const updatableCount = computed(() => list.value.filter(canUpdate).length)
 
 const stateType: Record<string, 'default' | 'info' | 'success' | 'warning' | 'error'> = {
   running: 'success',
@@ -22,9 +28,23 @@ const stateType: Record<string, 'default' | 'info' | 'success' | 'warning' | 'er
 
 const filtered = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
-  if (!kw) return list.value
-  return list.value.filter((c) => c.name.toLowerCase().includes(kw) || c.image.toLowerCase().includes(kw))
+  return list.value.filter((c) => {
+    if (filter.value === 'updatable' && !canUpdate(c)) return false
+    if (!kw) return true
+    return c.name.toLowerCase().includes(kw) || c.image.toLowerCase().includes(kw)
+  })
 })
+
+async function checkUpdates() {
+  checking.value = true
+  try {
+    checkMap.value = await api.get<UpdateCheckMap>('/api/containers/check')
+  } catch {
+    // 自动检测失败时保持未检测状态
+  } finally {
+    checking.value = false
+  }
+}
 
 async function load() {
   loading.value = true
@@ -35,6 +55,7 @@ async function load() {
   } finally {
     loading.value = false
   }
+  void checkUpdates()
 }
 
 async function doAction(row: ContainerInfo, action: 'start' | 'stop' | 'restart') {
@@ -165,16 +186,29 @@ onUnmounted(stopPolling)
 <template>
   <div class="page">
     <div class="page-header">
-      <input v-model="keyword" class="input input-sm" style="max-width: 280px" placeholder="搜索容器名称或镜像" />
+      <div class="toolbar">
+        <input v-model="keyword" class="input input-sm" style="max-width: 280px" placeholder="搜索容器名称或镜像" />
+      </div>
       <button class="btn" :disabled="loading" @click="load">
         <span v-if="loading" class="spinner" />
         刷新
       </button>
     </div>
 
+    <div class="toolbar" style="margin-bottom: 12px">
+      <button class="btn btn-sm" :class="filter === 'all' ? 'btn-primary' : ''" @click="filter = 'all'">
+        全部 ({{ list.length }})
+      </button>
+      <button class="btn btn-sm" :class="filter === 'updatable' ? 'btn-primary' : ''" @click="filter = 'updatable'">
+        可更新 ({{ updatableCount }})
+      </button>
+    </div>
+
     <div class="table-wrap">
       <div v-if="loading && list.length === 0" class="empty">加载中...</div>
-      <div v-else-if="filtered.length === 0" class="empty">没有容器</div>
+      <div v-else-if="filtered.length === 0" class="empty">
+        {{ filter === 'updatable' ? '没有可更新的容器' : '没有容器' }}
+      </div>
       <div v-else class="table-scroll">
         <table class="table">
           <thead>
@@ -184,6 +218,7 @@ onUnmounted(stopPolling)
               <th>状态</th>
               <th>状态详情</th>
               <th>创建时间</th>
+              <th>更新状态</th>
               <th style="min-width: 320px">操作</th>
             </tr>
           </thead>
@@ -201,6 +236,13 @@ onUnmounted(stopPolling)
                 <span class="cell-ellipsis" :title="row.status" style="display: block">{{ row.status }}</span>
               </td>
               <td>{{ formatTime(row.created) }}</td>
+              <td>
+                <span v-if="checking" class="text-muted">检测中...</span>
+                <span v-else-if="checkMap[row.id] === undefined" class="text-muted">未检测</span>
+                <span v-else class="tag" :class="checkMap[row.id] ? 'tag-success' : 'tag-default'">
+                  {{ checkMap[row.id] ? '可更新' : '最新' }}
+                </span>
+              </td>
               <td>
                 <div class="actions">
                   <button class="btn btn-sm btn-soft-primary" @click="openUpdate(row)">更新</button>

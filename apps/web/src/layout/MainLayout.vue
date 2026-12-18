@@ -25,7 +25,13 @@ function logout() {
   <div class="layout">
     <aside class="sider">
       <div class="brand">
-        <div class="brand-logo">DC</div>
+        <div class="brand-logo">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true">
+            <path
+              d="M20.5 5A2.5 2.5 0 0 0 18 7.5 2.5 2.5 0 0 0 15.5 5H12v2a3 3 0 0 0 3 3h1.5v1.5H15A4.5 4.5 0 0 1 10.5 7V5H4a4 4 0 0 0-4 4v6a4 4 0 0 0 4 4h11a4 4 0 0 0 4-4v-5h2a3 3 0 0 0 3-3V5Z"
+            />
+          </svg>
+        </div>
         <div>
           <div class="brand-name">Docker 更新面板</div>
           <div class="brand-sub">Container Update Panel</div>
@@ -89,10 +95,7 @@ function logout() {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-weight: 700;
-  font-size: 13px;
   color: #fff;
-  letter-spacing: 0.5px;
   flex-shrink: 0;
 }
 .brand-name {

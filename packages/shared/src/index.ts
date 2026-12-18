@@ -12,6 +12,7 @@ export interface ContainerInfo {
   id: string
   name: string
   image: string
+  imageId: string
   state: string
   status: string
   created: number
@@ -23,6 +24,7 @@ export interface ImageInfo {
   repoDigests: string[]
   size: number
   created: number
+  containers: number
 }
 
 export type UpdateCheckMap = Record<string, boolean>

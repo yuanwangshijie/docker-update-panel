@@ -40,6 +40,7 @@ function toImageInfo(i: {
   RepoDigests?: string[] | null
   Size: number
   Created: number
+  Containers?: number
 }): ImageInfo {
   return {
     id: i.Id,
@@ -47,6 +48,7 @@ function toImageInfo(i: {
     repoDigests: i.RepoDigests ?? [],
     size: i.Size,
     created: i.Created,
+    containers: i.Containers && i.Containers > 0 ? i.Containers : 0,
   }
 }
 
@@ -104,11 +106,24 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
       id: c.Id,
       name: (c.Names?.[0] ?? '').replace(/^\//, ''),
       image: c.Image,
+      imageId: c.ImageID,
       state: c.State,
       status: c.Status,
       created: c.Created,
     }))
     return ok(data)
+  })
+
+  app.get('/api/containers/check', auth, async () => {
+    const [containers, images] = await Promise.all([
+      docker.listContainers({ all: true }),
+      docker.listImages({ all: false }),
+    ])
+    const usedImageIds = new Set(containers.map((c) => c.ImageID))
+    const updateMap = await checkUpdates(images.filter((i) => usedImageIds.has(i.Id)).map(toImageInfo))
+    const result: Record<string, boolean> = {}
+    for (const c of containers) result[c.Id] = Boolean(updateMap[c.ImageID])
+    return ok(result)
   })
 
   for (const action of ['start', 'stop', 'restart'] as const) {
@@ -154,12 +169,6 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
   app.get('/api/images', auth, async () => {
     const list = await docker.listImages({ all: false })
     return ok(list.map(toImageInfo))
-  })
-
-  app.get('/api/images/check', auth, async () => {
-    const list = await docker.listImages({ all: false })
-    const result = await checkUpdates(list.map(toImageInfo))
-    return ok(result)
   })
 
   app.delete('/api/image/:id', auth, async (req) => {
