@@ -80,15 +80,20 @@ function localDigests(image: ImageInfo): string[] {
     .filter((d): d is string => Boolean(d))
 }
 
-async function checkOne(image: ImageInfo): Promise<boolean> {
+// 返回 true=有新版本，false=已是最新，null=无法判断
+async function checkOne(image: ImageInfo): Promise<boolean | null> {
   const tag = image.repoTags.find((t) => t && !t.endsWith(':<none>'))
-  if (!tag) return false
+  if (!tag) return null
   const ref = parseImageRef(tag)
-  if (!ref) return false
+  if (!ref) return null
   const locals = localDigests(image)
-  if (locals.length === 0) return false
+  if (locals.length === 0) return null
   const remote = await fetchRemoteDigest(ref)
   return !locals.includes(remote)
+}
+
+export async function checkImageUpdate(image: ImageInfo): Promise<boolean | null> {
+  return checkOne(image)
 }
 
 export async function checkUpdates(images: ImageInfo[]): Promise<UpdateCheckMap> {
@@ -100,7 +105,7 @@ export async function checkUpdates(images: ImageInfo[]): Promise<UpdateCheckMap>
     while (cursor < targets.length) {
       const img = targets[cursor++]
       try {
-        result[img.id] = await checkOne(img)
+        result[img.id] = (await checkOne(img)) === true
       } catch {
         result[img.id] = false
       }

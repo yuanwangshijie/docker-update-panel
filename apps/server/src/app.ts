@@ -11,7 +11,7 @@ import type { AppConfig } from './config.js'
 import { dockerErrorMessage } from './docker.js'
 import { checkUpdates } from './registry.js'
 import { getTask, newTaskId, runTask, type TaskLog } from './tasks.js'
-import { pullImage, updateContainer } from './updater.js'
+import { checkImageUpdateByRef, pullImage, updateContainer } from './updater.js'
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -72,8 +72,14 @@ function isSelfContainer(info: SelfInspectInfo): boolean {
 }
 
 // 面板自身无法在停止自己后继续重建，改由挂载 docker.sock 的辅助容器完成替换
-async function selfUpdate(docker: Docker, info: SelfInspectInfo, image: string, log: TaskLog): Promise<void> {
+async function selfUpdate(docker: Docker, info: SelfInspectInfo, image: string, log: TaskLog): Promise<boolean> {
   log('检测到更新面板自身，将使用辅助容器完成更新')
+  log('检查镜像是否有更新...')
+  const hasUpdate = await checkImageUpdateByRef(docker, image, log)
+  if (hasUpdate === false) {
+    log('镜像已是最新，无需更新面板')
+    return false
+  }
   log('拉取新镜像...')
   await pullImage(docker, image, log)
   log('镜像拉取完成')
@@ -92,6 +98,7 @@ async function selfUpdate(docker: Docker, info: SelfInspectInfo, image: string, 
   await helper.start()
   log('辅助容器已启动，面板容器即将停止并由新容器接管')
   log('面板更新完成后请手动刷新页面')
+  return true
 }
 
 export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {

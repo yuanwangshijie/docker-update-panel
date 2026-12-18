@@ -36,5 +36,6 @@ export interface TaskInfo {
   status: TaskStatus
   logs: string[]
   error?: string
+  skipped?: boolean
   createdAt: number
 }

@@ -13,7 +13,7 @@ function cleanup() {
 
 export type TaskLog = (msg: string) => void
 
-export function runTask(taskId: string, fn: (log: TaskLog) => Promise<void>): void {
+export function runTask(taskId: string, fn: (log: TaskLog) => Promise<boolean | void>): void {
   cleanup()
   const task: TaskInfo = { taskId, status: 'running', logs: [], createdAt: Date.now() }
   tasks.set(taskId, task)
@@ -21,8 +21,9 @@ export function runTask(taskId: string, fn: (log: TaskLog) => Promise<void>): vo
     task.logs.push(msg)
   }
   fn(log)
-    .then(() => {
+    .then((updated) => {
       task.status = 'success'
+      if (updated === false) task.skipped = true
     })
     .catch((err: unknown) => {
       task.status = 'error'

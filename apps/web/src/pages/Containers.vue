@@ -156,8 +156,12 @@ function pollTask(taskId: string) {
           restarting.value = true
           toast.info('面板正在重启更新，请稍后手动刷新页面')
         } else if (t.status === 'success') {
-          toast.success('容器更新完成')
-          await load()
+          if (t.skipped) {
+            toast.info('镜像已是最新，无需更新')
+          } else {
+            toast.success('容器更新完成')
+            await load()
+          }
         } else {
           toast.error(t.error ?? '更新失败')
         }
@@ -315,11 +319,23 @@ onUnmounted(stopPolling)
                   : task.status === 'running'
                     ? 'tag-info'
                     : task.status === 'success'
-                      ? 'tag-success'
+                      ? task.skipped
+                        ? 'tag-info'
+                        : 'tag-success'
                       : 'tag-error'
               "
             >
-              {{ restarting ? '面板重启中' : task.status === 'running' ? '进行中' : task.status === 'success' ? '成功' : '失败' }}
+              {{
+                restarting
+                  ? '面板重启中'
+                  : task.status === 'running'
+                    ? '进行中'
+                    : task.status === 'success'
+                      ? task.skipped
+                        ? '无需更新'
+                        : '成功'
+                      : '失败'
+              }}
             </span>
           </div>
           <div ref="logBox" class="log-box">{{ task.logs.join('\n') || '等待日志...' }}</div>

@@ -1,5 +1,6 @@
 import type Docker from 'dockerode'
 import type { TaskLog } from './tasks.js'
+import { checkImageUpdate } from './registry.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type InspectInfo = {
@@ -116,13 +117,36 @@ export function pullImage(docker: Docker, ref: string, log: TaskLog): Promise<vo
   })
 }
 
+// 判断目标镜像是否有更新：false=已是最新可跳过，true/null=需要拉取
+export async function checkImageUpdateByRef(
+  docker: Docker,
+  image: string,
+  log: TaskLog,
+): Promise<boolean | null> {
+  try {
+    const local = await docker.getImage(image).inspect()
+    const ts = Date.parse(local.Created)
+    return await checkImageUpdate({
+      id: local.Id,
+      repoTags: local.RepoTags ?? [],
+      repoDigests: local.RepoDigests ?? [],
+      size: local.Size,
+      created: Number.isNaN(ts) ? 0 : Math.floor(ts / 1000),
+      containers: 0,
+    })
+  } catch (e) {
+    log(`无法判断镜像是否有更新（${e instanceof Error ? e.message : String(e)}），将直接拉取`)
+    return null
+  }
+}
+
 export async function updateContainer(
   docker: Docker,
   containerId: string,
   targetImage: string | undefined,
   log: TaskLog,
   options: { skipPull?: boolean } = {},
-): Promise<void> {
+): Promise<boolean> {
   const container = docker.getContainer(containerId)
   const info = (await container.inspect()) as InspectInfo
   const name = info.Name.replace(/^\//, '')
@@ -132,6 +156,12 @@ export async function updateContainer(
   log(`目标镜像: ${image}`)
 
   if (!options.skipPull) {
+    log('检查镜像是否有更新...')
+    const hasUpdate = await checkImageUpdateByRef(docker, image, log)
+    if (hasUpdate === false) {
+      log('镜像已是最新，无需更新，跳过容器重启')
+      return false
+    }
     log('拉取新镜像...')
     await pullImage(docker, image, log)
     log('镜像拉取完成')
@@ -188,6 +218,7 @@ export async function updateContainer(
 
   await pruneUnused(docker, log)
   log('更新完成')
+  return true
 }
 
 // 清理悬空镜像与构建缓存
