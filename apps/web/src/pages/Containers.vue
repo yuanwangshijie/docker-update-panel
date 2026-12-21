@@ -56,7 +56,10 @@ async function load(silent = false) {
   } finally {
     if (!silent) loading.value = false
   }
-  if (!silent) void checkUpdates()
+  if (!silent) {
+    if (list.value.some((c) => c.updating)) startBatchWatch()
+    void checkUpdates()
+  }
 }
 
 // 一键批量更新（后台执行）
@@ -76,7 +79,7 @@ function startBatchWatch() {
     await load(true)
     if (!list.value.some((c) => c.updating)) {
       stopBatchWatch()
-      toast.success('后台更新已完成')
+      toast.success('更新任务已完成')
       void checkUpdates()
     }
   }, 1500)
@@ -200,18 +203,20 @@ function pollTask(taskId: string) {
       await scrollLog()
       if (t.status !== 'running') {
         stopPolling()
-        if (selfUpdating.value && t.status === 'success') {
+        if (t.status === 'success' && t.skipped) {
+          restarting.value = false
+          if (selfUpdating.value) selfUpdating.value = false
+          toast.info('镜像已是最新，无需更新')
+          await load(true)
+        } else if (selfUpdating.value && t.status === 'success') {
           restarting.value = true
           toast.info('面板正在重启更新，请稍后手动刷新页面')
         } else if (t.status === 'success') {
-          if (t.skipped) {
-            toast.info('镜像已是最新，无需更新')
-          } else {
-            toast.success('容器更新完成')
-            await load()
-          }
+          toast.success('容器更新完成')
+          await load()
         } else {
           toast.error(t.error ?? '更新失败')
+          await load(true)
         }
       }
     } catch (err) {
@@ -221,6 +226,7 @@ function pollTask(taskId: string) {
         toast.info('面板正在重启更新，请稍后手动刷新页面')
       } else {
         toast.error(err instanceof Error ? err.message : '查询进度失败')
+        void load(true)
       }
     }
   }

@@ -282,7 +282,19 @@ async function checkOne(image: ImageInfo): Promise<boolean | null> {
   if (!ref) return null
   const locals = localDigests(image)
   if (locals.length === 0) return null
-  const remote = await fetchRemoteDigest(ref)
+  let remote = ''
+  let lastErr: unknown = null
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      remote = await fetchRemoteDigest(ref)
+      lastErr = null
+      break
+    } catch (err) {
+      lastErr = err
+      if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 300))
+    }
+  }
+  if (lastErr) throw lastErr
   return !locals.includes(remote)
 }
 
