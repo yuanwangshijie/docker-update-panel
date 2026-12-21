@@ -66,7 +66,7 @@ const RenameSchema = z.object({
   newName: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/, '容器名称只能包含字母、数字、_ . -'),
 })
 const UpdateSchema = z.object({ imageNameAndTag: z.string().trim().min(1).optional() })
-const PruneSchema = z.object({ mode: z.enum(['dangling', 'unused']) })
+const BatchUpdateSchema = z.object({ ids: z.array(z.string().min(1)).min(1, '没有可更新的容器').max(200) })
 
 interface SelfInspectInfo {
   Id: string
@@ -140,6 +140,7 @@ async function selfUpdate(docker: Docker, info: SelfInspectInfo, image: string, 
 export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
   const app = Fastify({ logger: { level: 'info' } })
   configureRegistryProxy(docker)
+  const updatingContainers = new Set<string>()
 
   app.register(jwt, { secret: config.secretKey })
   app.decorate('authenticate', async (req: FastifyRequest, reply: FastifyReply) => {
@@ -207,8 +208,55 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
       state: c.State,
       status: c.Status,
       created: c.Created,
+      updating: updatingContainers.has(c.Id),
     }))
     return ok(data)
+  })
+
+  app.post('/api/containers/update-batch', auth, async (req) => {
+    const { ids } = parse(BatchUpdateSchema, req.body ?? {})
+    const queue: string[] = []
+    const seen = new Set<string>()
+    let skippedSelf = false
+    let alreadyUpdating = 0
+    for (const id of ids) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      if (updatingContainers.has(id)) {
+        alreadyUpdating++
+        continue
+      }
+      const info = await docker.getContainer(id).inspect().catch(() => null)
+      if (!info) continue
+      if (isSelfContainer(info as unknown as SelfInspectInfo)) {
+        skippedSelf = true
+        continue
+      }
+      if (info.Config?.Image?.startsWith('sha256:')) continue
+      updatingContainers.add(id)
+      queue.push(id)
+    }
+    if (queue.length) {
+      void (async () => {
+        let cursor = 0
+        const worker = async () => {
+          while (cursor < queue.length) {
+            const id = queue[cursor++]
+            try {
+              await updateContainer(docker, id, undefined, (msg) =>
+                console.log(`[batch:${id.slice(0, 12)}] ${msg}`),
+              )
+            } catch (err) {
+              console.error(`[batch:${id.slice(0, 12)}] 更新失败: ${err instanceof Error ? err.message : String(err)}`)
+            } finally {
+              updatingContainers.delete(id)
+            }
+          }
+        }
+        await Promise.all(Array.from({ length: Math.min(2, queue.length) }, () => worker()))
+      })()
+    }
+    return ok({ started: queue.length, skippedSelf, alreadyUpdating })
   })
 
   app.get('/api/containers/check', auth, async () => {
@@ -254,7 +302,6 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
     return ok({ id })
   })
 
-  const updatingContainers = new Set<string>()
   app.post('/api/container/:id/update', auth, async (req) => {
     const { id } = parse(IdParam, req.params)
     const body = parse(UpdateSchema, req.body ?? {})
@@ -293,16 +340,6 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
     const query = req.query as { force?: string }
     await docker.getImage(id).remove({ force: query.force === 'true' })
     return ok({ id })
-  })
-
-  app.post('/api/images/prune', auth, async (req) => {
-    const { mode } = parse(PruneSchema, req.body)
-    // 不传 dangling 时 daemon 默认只清悬空镜像，需显式 dangling=false 才清所有未使用镜像
-    const filters = mode === 'dangling' ? { dangling: ['true'] } : { dangling: ['false'] }
-    const res = (await docker.pruneImages({ filters } as never)) as
-      | { SpaceReclaimed?: number; ImagesDeleted?: unknown[] }
-      | undefined
-    return ok({ reclaimed: res?.SpaceReclaimed ?? 0, deleted: res?.ImagesDeleted ?? [] })
   })
 
   // 生产环境托管前端静态文件

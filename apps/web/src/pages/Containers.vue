@@ -47,16 +47,64 @@ async function checkUpdates() {
   }
 }
 
-async function load() {
-  loading.value = true
+async function load(silent = false) {
+  if (!silent) loading.value = true
   try {
     list.value = await api.get<ContainerInfo[]>('/api/containers')
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '加载失败')
+    if (!silent) toast.error(err instanceof Error ? err.message : '加载失败')
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
-  void checkUpdates()
+  if (!silent) void checkUpdates()
+}
+
+// 一键批量更新（后台执行）
+const batchStarting = ref(false)
+let batchTimer: ReturnType<typeof setInterval> | null = null
+
+function stopBatchWatch() {
+  if (batchTimer) {
+    clearInterval(batchTimer)
+    batchTimer = null
+  }
+}
+
+function startBatchWatch() {
+  stopBatchWatch()
+  batchTimer = setInterval(async () => {
+    await load(true)
+    if (!list.value.some((c) => c.updating)) {
+      stopBatchWatch()
+      toast.success('后台更新已完成')
+      void checkUpdates()
+    }
+  }, 1500)
+}
+
+async function batchUpdate() {
+  const ids = list.value.filter((c) => checkMap.value[c.id] === 'updatable' && !c.updating).map((c) => c.id)
+  if (!ids.length || batchStarting.value) return
+  batchStarting.value = true
+  try {
+    const res = await api.post<{ started: number; skippedSelf: boolean; alreadyUpdating: number }>(
+      '/api/containers/update-batch',
+      { ids },
+    )
+    if (res.started === 0) {
+      toast.info(res.skippedSelf ? '面板自身不支持批量更新，请单独更新' : '没有可更新的容器')
+      if (res.alreadyUpdating > 0) startBatchWatch()
+      return
+    }
+    toast.info(`已开始后台更新 ${res.started} 个容器`)
+    if (res.skippedSelf) toast.info('已跳过面板自身，请单独更新')
+    await load(true)
+    startBatchWatch()
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '批量更新失败')
+  } finally {
+    batchStarting.value = false
+  }
 }
 
 async function doAction(row: ContainerInfo, action: 'start' | 'stop' | 'restart') {
@@ -189,6 +237,8 @@ async function startUpdate() {
     })
     selfUpdating.value = res.self === true
     restarting.value = false
+    const row = list.value.find((c) => c.id === updateTarget.value?.id)
+    if (row) row.updating = true
     task.value = { taskId: res.taskId, status: 'running', logs: [], createdAt: Date.now() }
     pollTask(res.taskId)
   } catch (err) {
@@ -199,7 +249,10 @@ async function startUpdate() {
 }
 
 onMounted(load)
-onUnmounted(stopPolling)
+onUnmounted(() => {
+  stopPolling()
+  stopBatchWatch()
+})
 </script>
 
 <template>
@@ -207,8 +260,12 @@ onUnmounted(stopPolling)
     <div class="page-header">
       <div class="toolbar">
         <input v-model="keyword" class="input input-sm" style="max-width: 280px" placeholder="搜索容器名称或镜像" />
+        <button class="btn btn-primary" :disabled="updatableCount === 0 || batchStarting" @click="batchUpdate">
+          <span v-if="batchStarting" class="spinner" />
+          一键批量更新 ({{ updatableCount }})
+        </button>
       </div>
-      <button class="btn" :disabled="loading" @click="load">
+      <button class="btn" :disabled="loading" @click="load()">
         <span v-if="loading" class="spinner" />
         刷新
       </button>
@@ -271,7 +328,8 @@ onUnmounted(stopPolling)
               </td>
               <td>{{ formatTime(row.created) }}</td>
               <td>
-                <span v-if="checking" class="text-muted">检测中...</span>
+                <span v-if="row.updating" class="tag tag-info">更新中</span>
+                <span v-else-if="checking" class="text-muted">检测中...</span>
                 <span v-else-if="checkMap[row.id] === undefined" class="text-muted" title="检测请求失败，请点击刷新重试">检测失败</span>
                 <span
                   v-else-if="checkMap[row.id] === 'unknown'"

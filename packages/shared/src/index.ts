@@ -16,6 +16,7 @@ export interface ContainerInfo {
   state: string
   status: string
   created: number
+  updating: boolean
 }
 
 export interface ImageInfo {
