@@ -11,7 +11,14 @@ import type { AppConfig } from './config.js'
 import { dockerErrorMessage } from './docker.js'
 import { checkUpdates } from './registry.js'
 import { getTask, newTaskId, runTask, type TaskLog } from './tasks.js'
-import { checkImageUpdateByRef, pullImage, updateContainer } from './updater.js'
+import {
+  HELPER_NAME_PREFIX,
+  collectSelfUpdateResult,
+  containerLogs,
+  formatHelperLogs,
+  takeSelfUpdateFailure,
+} from './selfupdateHelper.js'
+import { pullAndCheckChanged, updateContainer } from './updater.js'
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -63,6 +70,7 @@ const PruneSchema = z.object({ mode: z.enum(['dangling', 'unused']) })
 
 interface SelfInspectInfo {
   Id: string
+  Image?: string
   Mounts?: { Destination: string; Source: string }[]
   Config?: { Hostname?: string; Image?: string }
 }
@@ -93,36 +101,37 @@ function isSelfContainer(info: SelfInspectInfo): boolean {
 // 面板自身无法在停止自己后继续重建，改由挂载 docker.sock 的辅助容器完成替换
 async function selfUpdate(docker: Docker, info: SelfInspectInfo, image: string, log: TaskLog): Promise<boolean> {
   log('检测到更新面板自身，将使用辅助容器完成更新')
-  log('检查镜像是否有更新...')
-  const hasUpdate = await checkImageUpdateByRef(docker, image, log)
-  if (hasUpdate === false) {
-    log('镜像已是最新，无需更新面板')
-    return false
-  }
-  log('拉取新镜像...')
-  await pullImage(docker, image, log)
-  log('镜像拉取完成')
+  const changed = await pullAndCheckChanged(docker, info.Image, image, log)
+  if (!changed) return false
   const socketMount = info.Mounts?.find((m) => m.Destination === '/var/run/docker.sock')
   if (!socketMount?.Source) throw new Error('未检测到 /var/run/docker.sock 挂载，无法自动更新面板自身')
   log('启动更新辅助容器...')
   const helper = await docker.createContainer({
-    name: `dup-selfupdate-helper-${Date.now()}`,
+    name: `${HELPER_NAME_PREFIX}${Date.now()}`,
     Image: image,
     Entrypoint: ['node'],
     Cmd: ['dist/selfupdate.js', info.Id, image],
     HostConfig: {
-      AutoRemove: true,
       Binds: [`${socketMount.Source}:/var/run/docker.sock`],
     },
   })
   await helper.start()
-  // 辅助容器启动后会先等待再停止本容器，这里短暂确认它没有立即退出
-  await new Promise((resolve) => setTimeout(resolve, 1200))
-  const alive = await helper
-    .inspect()
-    .then(() => true)
-    .catch(() => false)
-  if (!alive) throw new Error('更新辅助容器启动后立即退出，请确认目标镜像包含自更新脚本（需新版本镜像）')
+  // 辅助容器会先等待再执行；若在停止本容器前就失败退出，直接把原因返回给页面
+  const deadline = Date.now() + 10000
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    const state = await helper
+      .inspect()
+      .then((i) => i.State)
+      .catch(() => null)
+    if (!state) break
+    if (!state.Running) {
+      const logs = await containerLogs(docker, helper.id).catch(() => '')
+      await helper.remove({ force: true }).catch(() => {})
+      const tail = formatHelperLogs(logs)
+      throw new Error(`自更新失败: ${tail || `辅助容器退出码 ${state.ExitCode}`}`)
+    }
+  }
   log('辅助容器已启动，面板容器即将停止并由新容器接管')
   log('面板更新完成后请手动刷新页面')
   return true
@@ -151,11 +160,30 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
   })
 
   // 认证
+  const loginFailures = new Map<string, { count: number; resetAt: number }>()
   app.post('/api/auth', async (req) => {
+    const key = req.ip
+    const now = Date.now()
+    for (const [k, v] of loginFailures) if (v.resetAt <= now) loginFailures.delete(k)
+    const rec = loginFailures.get(key)
+    if (rec && rec.count >= 5) throw new HttpError(429, '密码错误次数过多，请 5 分钟后再试')
     const body = parse(LoginSchema, req.body)
-    if (body.secretKey !== config.secretKey) throw new HttpError(401, '密码错误')
+    if (body.secretKey !== config.secretKey) {
+      loginFailures.set(key, {
+        count: (rec?.count ?? 0) + 1,
+        resetAt: now + 5 * 60 * 1000,
+      })
+      throw new HttpError(401, '密码错误')
+    }
+    loginFailures.delete(key)
     const token = app.jwt.sign({ sub: 'admin' }, { expiresIn: '7d' })
     return ok({ token })
+  })
+
+  // 上次面板自更新失败信息（读取一次后清空）
+  app.get('/api/selfupdate/last-error', auth, async () => {
+    await collectSelfUpdateResult(docker)
+    return ok({ error: takeSelfUpdateFailure() })
   })
 
   // 任务进度
@@ -190,7 +218,9 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
     const usedImageIds = new Set(containers.map((c) => c.ImageID))
     const updateMap = await checkUpdates(images.filter((i) => usedImageIds.has(i.Id)).map(toImageInfo))
     const result: Record<string, boolean> = {}
-    for (const c of containers) result[c.Id] = Boolean(updateMap[c.ImageID])
+    for (const c of containers) {
+      if (Object.prototype.hasOwnProperty.call(updateMap, c.ImageID)) result[c.Id] = updateMap[c.ImageID]
+    }
     return ok(result)
   })
 
@@ -223,6 +253,7 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
     return ok({ id })
   })
 
+  const updatingContainers = new Set<string>()
   app.post('/api/container/:id/update', auth, async (req) => {
     const { id } = parse(IdParam, req.params)
     const body = parse(UpdateSchema, req.body ?? {})
@@ -232,12 +263,21 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
     if (image.startsWith('sha256:')) {
       throw new HttpError(400, '当前容器镜像以镜像 ID 记录，请在目标镜像中填写完整镜像名:标签')
     }
+    if (updatingContainers.has(id)) throw new HttpError(409, '该容器正在更新中，请稍候')
+    updatingContainers.add(id)
     const taskId = newTaskId()
+    const run = (fn: (log: TaskLog) => Promise<boolean>) => async (log: TaskLog) => {
+      try {
+        return await fn(log)
+      } finally {
+        updatingContainers.delete(id)
+      }
+    }
     if (isSelfContainer(info)) {
-      runTask(taskId, (log) => selfUpdate(docker, info, image, log))
+      runTask(taskId, run((log) => selfUpdate(docker, info, image, log)))
       return ok({ taskId, self: true })
     }
-    runTask(taskId, (log) => updateContainer(docker, id, image, log))
+    runTask(taskId, run((log) => updateContainer(docker, id, image, log)))
     return ok({ taskId })
   })
 
@@ -256,7 +296,8 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
 
   app.post('/api/images/prune', auth, async (req) => {
     const { mode } = parse(PruneSchema, req.body)
-    const filters = mode === 'dangling' ? { dangling: ['true'] } : {}
+    // 不传 dangling 时 daemon 默认只清悬空镜像，需显式 dangling=false 才清所有未使用镜像
+    const filters = mode === 'dangling' ? { dangling: ['true'] } : { dangling: ['false'] }
     const res = (await docker.pruneImages({ filters } as never)) as
       | { SpaceReclaimed?: number; ImagesDeleted?: unknown[] }
       | undefined

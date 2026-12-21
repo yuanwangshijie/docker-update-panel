@@ -1,25 +1,17 @@
 import type Docker from 'dockerode'
 import type { TaskLog } from './tasks.js'
-import { checkImageUpdate } from './registry.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type InspectInfo = {
   Name: string
+  Image?: string
   Config: Record<string, any>
   HostConfig: Record<string, any>
   NetworkSettings?: { Networks?: Record<string, any> }
   State?: { Running?: boolean }
 }
 
-const HOST_CONFIG_KEYS = [
-  'Binds', 'PortBindings', 'RestartPolicy', 'NetworkMode', 'AutoRemove', 'Privileged',
-  'CapAdd', 'CapDrop', 'Devices', 'Dns', 'DnsOptions', 'DnsSearch', 'ExtraHosts', 'IpcMode',
-  'Links', 'LogConfig', 'Memory', 'MemorySwap', 'NanoCpus', 'CpuShares', 'CpuPeriod',
-  'CpuQuota', 'CpusetCpus', 'PidMode', 'PublishAllPorts', 'ReadonlyRootfs', 'SecurityOpt',
-  'ShmSize', 'Ulimits', 'UsernsMode', 'UTSMode', 'Tmpfs', 'Sysctls', 'Runtime', 'Init',
-  'CgroupParent', 'CgroupnsMode', 'OomScoreAdj', 'OomKillDisable', 'PidsLimit', 'StorageOpt',
-  'VolumeDriver', 'Isolation', 'Mounts', 'Resources',
-]
+const NOT_COPYABLE_HOST_CONFIG = new Set(['ContainerID'])
 
 function cleanObject<T extends Record<string, any>>(obj: T): T {
   const out: Record<string, any> = {}
@@ -29,31 +21,40 @@ function cleanObject<T extends Record<string, any>>(obj: T): T {
   return out as T
 }
 
-function buildCreateOptions(info: InspectInfo, image: string) {
+function buildCreateOptions(info: InspectInfo, image: string, name: string) {
   const c = info.Config ?? {}
   const h = info.HostConfig ?? {}
   const exposedPorts: Record<string, any> = { ...(c.ExposedPorts ?? {}) }
   for (const key of Object.keys(h.PortBindings ?? {})) exposedPorts[key] = {}
 
-  const hostConfig: Record<string, any> = { NetworkMode: 'default' }
-  for (const key of HOST_CONFIG_KEYS) {
-    if (h[key] !== undefined && h[key] !== null) hostConfig[key] = h[key]
+  // 尽量完整复制 HostConfig，只剔除不可复用字段
+  const hostConfig: Record<string, any> = {}
+  for (const [key, value] of Object.entries(h)) {
+    if (value === undefined || value === null || NOT_COPYABLE_HOST_CONFIG.has(key)) continue
+    hostConfig[key] = value
   }
   hostConfig.NetworkMode = h.NetworkMode ?? 'default'
 
   const networks = info.NetworkSettings?.Networks ?? {}
+  const networkMode = typeof h.NetworkMode === 'string' ? h.NetworkMode : ''
+  const specialNetwork =
+    networkMode === 'host' || networkMode === 'none' || networkMode.startsWith('container:')
   const endpoints: Record<string, any> = {}
-  for (const [net, cfg] of Object.entries(networks)) {
-    endpoints[net] = cleanObject({
-      Aliases: cfg.Aliases ?? undefined,
-      IPAMConfig: cfg.IPAMConfig ?? undefined,
-      Links: cfg.Links ?? undefined,
-      DriverOpts: cfg.DriverOpts ?? undefined,
-    })
+  if (!specialNetwork) {
+    for (const [net, cfg] of Object.entries(networks)) {
+      // 内置网络无需也不能通过 EndpointsConfig 重建
+      if (net === 'bridge' || net === 'host' || net === 'none') continue
+      endpoints[net] = cleanObject({
+        Aliases: cfg.Aliases ?? undefined,
+        IPAMConfig: cfg.IPAMConfig ?? undefined,
+        Links: cfg.Links ?? undefined,
+        DriverOpts: cfg.DriverOpts ?? undefined,
+      })
+    }
   }
 
   const options = cleanObject({
-    name: info.Name.replace(/^\//, ''),
+    name,
     Image: image,
     Cmd: c.Cmd,
     Entrypoint: c.Entrypoint,
@@ -62,7 +63,8 @@ function buildCreateOptions(info: InspectInfo, image: string) {
     Labels: c.Labels,
     WorkingDir: c.WorkingDir,
     User: c.User,
-    Hostname: c.Hostname,
+    // 默认 hostname 是旧容器短 ID，不复制，让新容器使用自己的 ID
+    Hostname: c.Hostname && !/^[0-9a-f]{12}$/.test(c.Hostname) ? c.Hostname : undefined,
     Domainname: c.Domainname,
     Tty: c.Tty,
     OpenStdin: c.OpenStdin,
@@ -70,6 +72,7 @@ function buildCreateOptions(info: InspectInfo, image: string) {
     StopTimeout: c.StopTimeout,
     Healthcheck: c.Healthcheck,
     Volumes: c.Volumes,
+    MacAddress: c.MacAddress,
     HostConfig: hostConfig,
     NetworkingConfig: Object.keys(endpoints).length ? { EndpointsConfig: endpoints } : undefined,
   })
@@ -117,27 +120,20 @@ export function pullImage(docker: Docker, ref: string, log: TaskLog): Promise<vo
   })
 }
 
-// 判断目标镜像是否有更新：false=已是最新可跳过，true/null=需要拉取
-export async function checkImageUpdateByRef(
-  docker: Docker,
-  image: string,
-  log: TaskLog,
-): Promise<boolean | null> {
-  try {
-    const local = await docker.getImage(image).inspect()
-    const ts = Date.parse(local.Created)
-    return await checkImageUpdate({
-      id: local.Id,
-      repoTags: local.RepoTags ?? [],
-      repoDigests: local.RepoDigests ?? [],
-      size: local.Size,
-      created: Number.isNaN(ts) ? 0 : Math.floor(ts / 1000),
-      containers: 0,
-    })
-  } catch (e) {
-    log(`无法判断镜像是否有更新（${e instanceof Error ? e.message : String(e)}），将直接拉取`)
-    return null
+// 拉取镜像后与容器当前镜像 ID 对比，判断是否有实际更新
+export async function pullAndCheckChanged(docker: Docker, currentImageId: string | undefined, image: string, log: TaskLog): Promise<boolean> {
+  log('拉取新镜像...')
+  await pullImage(docker, image, log)
+  log('镜像拉取完成')
+  const pulled = await docker
+    .getImage(image)
+    .inspect()
+    .catch(() => null)
+  if (pulled?.Id && currentImageId && pulled.Id === currentImageId) {
+    log('镜像已是最新，无需更新，跳过容器重启')
+    return false
   }
+  return true
 }
 
 export async function updateContainer(
@@ -156,35 +152,63 @@ export async function updateContainer(
   log(`目标镜像: ${image}`)
 
   if (!options.skipPull) {
-    log('检查镜像是否有更新...')
-    const hasUpdate = await checkImageUpdateByRef(docker, image, log)
-    if (hasUpdate === false) {
-      log('镜像已是最新，无需更新，跳过容器重启')
-      return false
-    }
-    log('拉取新镜像...')
-    await pullImage(docker, image, log)
-    log('镜像拉取完成')
+    const changed = await pullAndCheckChanged(docker, info.Image, image, log)
+    if (!changed) return false
   }
 
-  if (wasRunning) {
-    log('停止旧容器...')
-    await container.stop({ t: 10 })
-  }
-
-  const oldName = `${name}-old-${Date.now()}`
-  await container.rename({ name: oldName })
-  log(`旧容器已重命名为 ${oldName}`)
+  const ts = Date.now()
+  const tempName = `${name}-new-${ts}`
+  const oldName = `${name}-old-${ts}`
+  // 静态 IP 在旧容器停止前无法被新容器占用，需要先停旧容器再创建
+  const networks = info.NetworkSettings?.Networks ?? {}
+  const hasStaticIp = Object.values(networks).some(
+    (c) => Boolean(c?.IPAMConfig?.IPv4Address || c?.IPAMConfig?.IPv6Address),
+  )
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
   let newContainerId = ''
+  let oldStopped = false
+  let oldRenamed = false
   try {
-    const created = await docker.createContainer(buildCreateOptions(info, image))
-    newContainerId = created.id
-    log('新容器已创建')
-    await created.start()
+    if (!hasStaticIp) {
+      log('创建新容器...')
+      const created = await docker.createContainer(buildCreateOptions(info, image, tempName))
+      newContainerId = created.id
+      log('新容器已创建')
+    }
+    if (wasRunning) {
+      log('停止旧容器...')
+      try {
+        await container.stop({ t: 10 })
+      } catch (err) {
+        // 304 表示容器已经停止
+        if ((err as { statusCode?: number }).statusCode !== 304) throw err
+      }
+      oldStopped = true
+    }
+    if (!newContainerId) {
+      log('创建新容器...')
+      const created = await docker.createContainer(buildCreateOptions(info, image, name))
+      newContainerId = created.id
+      log('新容器已创建')
+    }
+    log('替换容器...')
+    await container.rename({ name: oldName })
+    oldRenamed = true
+    const newContainer = docker.getContainer(newContainerId)
+    if (!hasStaticIp) await newContainer.rename({ name })
+    await newContainer.start()
     log('新容器已启动')
+    // 旧容器原本在运行则确认新容器没有启动后立即退出
+    if (wasRunning) {
+      await sleep(1500)
+      const state = (await newContainer.inspect()).State
+      if (state && (!state.Running || state.Restarting)) {
+        throw new Error(`新容器启动后未正常运行（状态 ${state.Status}，退出码 ${state.ExitCode}）`)
+      }
+    }
   } catch (err) {
-    log(`新容器创建/启动失败，开始回滚: ${err instanceof Error ? err.message : String(err)}`)
+    log(`更新失败，开始回滚: ${err instanceof Error ? err.message : String(err)}`)
     if (newContainerId) {
       try {
         await docker.getContainer(newContainerId).remove({ force: true })
@@ -192,13 +216,15 @@ export async function updateContainer(
         // 忽略回滚清理错误
       }
     }
-    try {
-      await docker.getContainer(oldName).rename({ name })
-      log('已恢复旧容器名称')
-    } catch (e) {
-      log(`恢复旧容器名称失败，请手动处理 ${oldName}: ${e instanceof Error ? e.message : String(e)}`)
+    if (oldRenamed) {
+      try {
+        await docker.getContainer(oldName).rename({ name })
+        log('已恢复旧容器名称')
+      } catch (e) {
+        log(`恢复旧容器名称失败，请手动处理 ${oldName}: ${e instanceof Error ? e.message : String(e)}`)
+      }
     }
-    if (wasRunning) {
+    if (oldStopped && wasRunning) {
       try {
         await docker.getContainer(name).start()
         log('旧容器已重新启动')

@@ -8,9 +8,11 @@ import { confirmDialog } from '../composables/confirm'
 
 const list = ref<ImageInfo[]>([])
 const loading = ref(false)
+const pruning = ref<'dangling' | 'unused' | ''>('')
 const filter = ref<'all' | 'unused'>('all')
 const unusedCount = computed(() => list.value.filter((img) => img.containers === 0).length)
 const usedCount = computed(() => list.value.filter((img) => img.containers > 0).length)
+const danglingCount = computed(() => list.value.filter((img) => tagsOf(img).length === 0).length)
 const filtered = computed(() => (filter.value === 'unused' ? list.value.filter((img) => img.containers === 0) : list.value))
 
 async function load() {
@@ -30,9 +32,9 @@ function tagsOf(row: ImageInfo): string[] {
 
 async function remove(row: ImageInfo) {
   const name = tagsOf(row)[0] ?? row.id.replace('sha256:', '').slice(0, 12)
-  if (!(await confirmDialog({ title: '删除镜像', content: `确定删除镜像 ${name}？被容器使用时将强制删除。`, danger: true }))) return
+  if (!(await confirmDialog({ title: '删除镜像', content: `确定删除镜像 ${name}？镜像被容器使用时将无法删除。`, danger: true }))) return
   try {
-    await api.del(`/api/image/${encodeURIComponent(row.id)}?force=true`)
+    await api.del(`/api/image/${encodeURIComponent(row.id)}`)
     toast.success('镜像已删除')
     await load()
   } catch (err) {
@@ -41,15 +43,25 @@ async function remove(row: ImageInfo) {
 }
 
 async function prune(mode: 'dangling' | 'unused') {
+  if (pruning.value) return
   const content =
-    mode === 'dangling' ? '确定清理所有无标签（dangling）镜像？' : '确定清理所有未被任何容器使用的镜像？'
+    mode === 'dangling'
+      ? `确定清理无标签（<none>）的悬空镜像？共 ${danglingCount.value} 个。`
+      : `确定清理所有未被任何容器使用的镜像（含带标签但未使用的）？共 ${unusedCount.value} 个。`
   if (!(await confirmDialog({ title: '清理镜像', content, danger: true }))) return
+  pruning.value = mode
   try {
-    const res = await api.post<{ reclaimed: number }>('/api/images/prune', { mode })
-    toast.success(`清理完成，释放 ${formatBytes(res.reclaimed)}`)
+    const res = await api.post<{ reclaimed: number; deleted: unknown[] }>('/api/images/prune', { mode })
+    if (!res.deleted.length) {
+      toast.info('没有可清理的镜像')
+    } else {
+      toast.success(`清理完成，释放 ${formatBytes(res.reclaimed)}`)
+    }
     await load()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '清理失败')
+  } finally {
+    pruning.value = ''
   }
 }
 
@@ -60,8 +72,14 @@ onMounted(load)
   <div class="page">
     <div class="page-header">
       <div class="toolbar">
-        <button class="btn" @click="prune('dangling')">清理无标签镜像</button>
-        <button class="btn" @click="prune('unused')">清理未使用镜像</button>
+        <button class="btn" :disabled="!!pruning || danglingCount === 0" @click="prune('dangling')">
+          <span v-if="pruning === 'dangling'" class="spinner" />
+          清理无标签镜像 ({{ danglingCount }})
+        </button>
+        <button class="btn" :disabled="!!pruning || unusedCount === 0" @click="prune('unused')">
+          <span v-if="pruning === 'unused'" class="spinner" />
+          清理未使用镜像 ({{ unusedCount }})
+        </button>
       </div>
       <button class="btn" :disabled="loading" @click="load">
         <span v-if="loading" class="spinner" />

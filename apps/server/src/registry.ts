@@ -60,7 +60,13 @@ async function headManifest(host: string, repo: string, tag: string, token?: str
   })
 }
 
+const digestCache = new Map<string, { digest: string; exp: number }>()
+const DIGEST_TTL = 60 * 1000
+
 async function fetchRemoteDigest(ref: ParsedRef): Promise<string> {
+  const key = `${ref.host}/${ref.repo}:${ref.tag}`
+  const cached = digestCache.get(key)
+  if (cached && cached.exp > Date.now()) return cached.digest
   let res = await headManifest(ref.host, ref.repo, ref.tag)
   if (res.status === 401) {
     const challenge = res.headers.get('www-authenticate') ?? ''
@@ -71,6 +77,7 @@ async function fetchRemoteDigest(ref: ParsedRef): Promise<string> {
   if (!res.ok) throw new Error(`查询远端镜像失败: HTTP ${res.status}`)
   const digest = res.headers.get('docker-content-digest')
   if (!digest) throw new Error('远端未返回 Docker-Content-Digest')
+  digestCache.set(key, { digest, exp: Date.now() + DIGEST_TTL })
   return digest
 }
 
@@ -92,10 +99,6 @@ async function checkOne(image: ImageInfo): Promise<boolean | null> {
   return !locals.includes(remote)
 }
 
-export async function checkImageUpdate(image: ImageInfo): Promise<boolean | null> {
-  return checkOne(image)
-}
-
 export async function checkUpdates(images: ImageInfo[]): Promise<UpdateCheckMap> {
   const targets = images.filter((img) => img.repoTags.some((t) => t && !t.endsWith(':<none>')))
   const result: UpdateCheckMap = {}
@@ -105,9 +108,10 @@ export async function checkUpdates(images: ImageInfo[]): Promise<UpdateCheckMap>
     while (cursor < targets.length) {
       const img = targets[cursor++]
       try {
-        result[img.id] = (await checkOne(img)) === true
+        const need = await checkOne(img)
+        if (need !== null) result[img.id] = need
       } catch {
-        result[img.id] = false
+        // 无法访问 registry 时不写入，前端显示未检测
       }
     }
   }

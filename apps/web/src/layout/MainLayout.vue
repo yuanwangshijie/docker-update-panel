@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import { logout as logoutAuth } from '../auth'
+import { api } from '../api'
 
 const route = useRoute()
 const router = useRouter()
 const drawerOpen = ref(false)
+const updateError = ref('')
 
 const menu = [
   { label: '容器管理', path: '/containers', icon: 'cube' as const },
@@ -21,6 +23,23 @@ watch(
     drawerOpen.value = false
   },
 )
+
+async function fetchUpdateError() {
+  try {
+    const res = await api.get<{ error: string }>('/api/selfupdate/last-error')
+    if (res.error) updateError.value = res.error
+  } catch {
+    // 忽略读取失败
+  }
+}
+
+onMounted(() => {
+  void fetchUpdateError()
+  // 辅助容器可能在新面板启动后才退出，稍后再取一次
+  setTimeout(() => {
+    if (!updateError.value) void fetchUpdateError()
+  }, 3000)
+})
 
 function logout() {
   logoutAuth()
@@ -74,6 +93,13 @@ function logout() {
         </div>
         <span class="topbar-status"><span class="dot" />已连接 Docker</span>
       </header>
+      <div v-if="updateError" class="notice">
+        <div class="notice-body">
+          <div class="notice-title">上次面板自更新失败</div>
+          <pre class="notice-text">{{ updateError }}</pre>
+        </div>
+        <button class="notice-close" aria-label="关闭" @click="updateError = ''">×</button>
+      </div>
       <main class="content">
         <router-view />
       </main>
@@ -254,6 +280,49 @@ function logout() {
   -webkit-overflow-scrolling: touch;
 }
 
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 12px 30px 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  background: rgba(239, 68, 68, 0.1);
+  font-size: 13px;
+}
+
+.notice-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.notice-title {
+  font-weight: 600;
+  color: #fca5a5;
+  margin-bottom: 4px;
+}
+
+.notice-text {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #fecaca;
+}
+
+.notice-close {
+  background: transparent;
+  border: none;
+  color: #fca5a5;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
 @media (max-width: 900px) {
   .sider {
     position: fixed;
@@ -286,6 +355,10 @@ function logout() {
   .topbar {
     padding: 0 16px;
     height: 56px;
+  }
+
+  .notice {
+    margin: 10px 14px 0;
   }
 }
 
