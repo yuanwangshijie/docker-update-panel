@@ -9,7 +9,7 @@ import { z } from 'zod'
 import type { ContainerInfo, ImageInfo, TaskInfo } from '@docker-update-panel/shared'
 import type { AppConfig } from './config.js'
 import { dockerErrorMessage } from './docker.js'
-import { checkUpdates } from './registry.js'
+import { checkUpdates, configureRegistryProxy } from './registry.js'
 import { getTask, newTaskId, runTask, type TaskLog } from './tasks.js'
 import {
   HELPER_NAME_PREFIX,
@@ -139,6 +139,7 @@ async function selfUpdate(docker: Docker, info: SelfInspectInfo, image: string, 
 
 export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
   const app = Fastify({ logger: { level: 'info' } })
+  configureRegistryProxy(docker)
 
   app.register(jwt, { secret: config.secretKey })
   app.decorate('authenticate', async (req: FastifyRequest, reply: FastifyReply) => {
@@ -217,9 +218,9 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
     ])
     const usedImageIds = new Set(containers.map((c) => c.ImageID))
     const updateMap = await checkUpdates(images.filter((i) => usedImageIds.has(i.Id)).map(toImageInfo))
-    const result: Record<string, boolean> = {}
+    const result: Record<string, string> = {}
     for (const c of containers) {
-      if (Object.prototype.hasOwnProperty.call(updateMap, c.ImageID)) result[c.Id] = updateMap[c.ImageID]
+      result[c.Id] = updateMap[c.ImageID] ?? 'unknown'
     }
     return ok(result)
   })

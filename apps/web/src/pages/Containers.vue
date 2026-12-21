@@ -14,7 +14,7 @@ const keyword = ref('')
 const checkMap = ref<UpdateCheckMap>({})
 const filter = ref<'all' | 'updatable'>('all')
 
-const canUpdate = (row: ContainerInfo) => checkMap.value[row.id] === true
+const canUpdate = (row: ContainerInfo) => checkMap.value[row.id] === 'updatable'
 const updatableCount = computed(() => list.value.filter(canUpdate).length)
 const runningCount = computed(() => list.value.filter((c) => c.state === 'running').length)
 
@@ -41,7 +41,7 @@ async function checkUpdates() {
   try {
     checkMap.value = await api.get<UpdateCheckMap>('/api/containers/check')
   } catch {
-    // 自动检测失败时保持未检测状态
+    checkMap.value = {}
   } finally {
     checking.value = false
   }
@@ -272,9 +272,20 @@ onUnmounted(stopPolling)
               <td>{{ formatTime(row.created) }}</td>
               <td>
                 <span v-if="checking" class="text-muted">检测中...</span>
-                <span v-else-if="checkMap[row.id] === undefined" class="text-muted">未检测</span>
-                <span v-else class="tag" :class="checkMap[row.id] ? 'tag-success' : 'tag-default'">
-                  {{ checkMap[row.id] ? '可更新' : '最新' }}
+                <span v-else-if="checkMap[row.id] === undefined" class="text-muted" title="检测请求失败，请点击刷新重试">检测失败</span>
+                <span
+                  v-else-if="checkMap[row.id] === 'unknown'"
+                  class="tag tag-default"
+                  title="无法访问 registry，或镜像没有远端 digest（本地构建 / 无标签）"
+                >
+                  无法检测
+                </span>
+                <span
+                  v-else
+                  class="tag"
+                  :class="checkMap[row.id] === 'updatable' ? 'tag-success' : 'tag-default'"
+                >
+                  {{ checkMap[row.id] === 'updatable' ? '可更新' : '最新' }}
                 </span>
               </td>
               <td>

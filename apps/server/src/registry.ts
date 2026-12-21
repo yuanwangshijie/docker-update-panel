@@ -1,3 +1,6 @@
+import https from 'node:https'
+import net from 'node:net'
+import tls from 'node:tls'
 import type { ImageInfo, UpdateCheckMap } from '@docker-update-panel/shared'
 
 const ACCEPT =
@@ -7,6 +10,194 @@ interface ParsedRef {
   host: string
   repo: string
   tag: string
+}
+
+interface SimpleResponse {
+  status: number
+  headers: Record<string, string>
+  body: string
+}
+
+// 检测请求使用的代理：优先容器环境变量，其次复用 Docker daemon 的代理配置
+let dockerInfoProvider: { info(): Promise<unknown> } | null = null
+let proxyLoading: Promise<void> | null = null
+const registryProxy = { http: '', https: '', noProxy: '' }
+
+export function configureRegistryProxy(docker: { info(): Promise<unknown> }): void {
+  dockerInfoProvider = docker
+}
+
+function ensureProxyLoaded(): Promise<void> {
+  if (proxyLoading) return proxyLoading
+  proxyLoading = (async () => {
+    const envHttp = process.env.HTTP_PROXY || process.env.http_proxy || ''
+    const envHttps = process.env.HTTPS_PROXY || process.env.https_proxy || ''
+    const envNo = process.env.NO_PROXY || process.env.no_proxy || ''
+    if (envHttp || envHttps) {
+      registryProxy.http = envHttp
+      registryProxy.https = envHttps
+      registryProxy.noProxy = envNo
+      return
+    }
+    if (!dockerInfoProvider) return
+    try {
+      const info = (await Promise.race([
+        dockerInfoProvider.info(),
+        new Promise<null>((resolve) => {
+          const timer = setTimeout(() => resolve(null), 3000)
+          timer.unref?.()
+        }),
+      ])) as Record<string, unknown> | null
+      if (!info) return
+      registryProxy.http = typeof info.HttpProxy === 'string' ? info.HttpProxy : ''
+      registryProxy.https = typeof info.HttpsProxy === 'string' ? info.HttpsProxy : ''
+      registryProxy.noProxy = typeof info.NoProxy === 'string' ? info.NoProxy : ''
+    } catch {
+      // 读取 daemon 代理配置失败时直接连接
+    }
+  })()
+  return proxyLoading
+}
+
+function bypassProxy(hostname: string, noProxy: string): boolean {
+  if (!noProxy) return false
+  const host = hostname.toLowerCase()
+  return noProxy
+    .split(',')
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean)
+    .some((entry) => {
+      if (entry === '*') return true
+      const p = entry.replace(/^\./, '')
+      return host === p || host.endsWith(`.${p}`)
+    })
+}
+
+function proxyFor(url: URL): URL | null {
+  const raw =
+    url.protocol === 'https:' ? registryProxy.https || registryProxy.http : registryProxy.http || registryProxy.https
+  if (!raw || bypassProxy(url.hostname, registryProxy.noProxy)) return null
+  try {
+    return new URL(raw.includes('://') ? raw : `http://${raw}`)
+  } catch {
+    return null
+  }
+}
+
+function connectTunnel(proxy: URL, targetHost: string, targetPort: number, timeoutMs: number): Promise<net.Socket> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({ host: proxy.hostname, port: Number(proxy.port) || 80 })
+    let settled = false
+    let buf: Buffer = Buffer.alloc(0)
+    const finish = (err: Error | null, sock?: net.Socket) => {
+      if (settled) return
+      settled = true
+      socket.removeAllListeners()
+      socket.setTimeout(0)
+      if (err) {
+        socket.destroy()
+        reject(err)
+      } else {
+        resolve(sock!)
+      }
+    }
+    socket.setTimeout(timeoutMs, () => finish(new Error('连接代理超时')))
+    socket.once('error', (err) => finish(err))
+    socket.once('connect', () => {
+      const lines = [`CONNECT ${targetHost}:${targetPort} HTTP/1.1`, `Host: ${targetHost}:${targetPort}`]
+      if (proxy.username || proxy.password) {
+        const auth = Buffer.from(
+          `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`,
+        ).toString('base64')
+        lines.push(`Proxy-Authorization: Basic ${auth}`)
+      }
+      socket.write(`${lines.join('\r\n')}\r\n\r\n`)
+    })
+    const onData = (chunk: Buffer) => {
+      buf = Buffer.concat([buf, chunk])
+      const idx = buf.indexOf('\r\n\r\n')
+      if (idx === -1) {
+        if (buf.length > 16384) finish(new Error('代理响应异常'))
+        return
+      }
+      const head = buf.subarray(0, idx).toString('latin1')
+      const statusLine = head.split('\r\n')[0] ?? ''
+      const code = Number(statusLine.split(' ')[1])
+      if (code !== 200) {
+        finish(new Error(`代理连接失败: ${statusLine}`))
+        return
+      }
+      socket.removeListener('data', onData)
+      const rest = buf.subarray(idx + 4)
+      if (rest.length) socket.unshift(rest)
+      finish(null, socket)
+    }
+    socket.on('data', onData)
+  })
+}
+
+async function httpsRequest(
+  url: URL,
+  method: string,
+  headers: Record<string, string>,
+  timeoutMs = 15000,
+): Promise<SimpleResponse> {
+  await ensureProxyLoaded()
+  const proxy = proxyFor(url)
+  let tlsSocket: tls.TLSSocket | null = null
+  if (proxy) {
+    const tunnel = await connectTunnel(proxy, url.hostname, Number(url.port) || 443, timeoutMs)
+    tlsSocket = tls.connect({ socket: tunnel, servername: url.hostname })
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('连接 registry TLS 超时')), timeoutMs)
+      tlsSocket!.once('secureConnect', () => {
+        clearTimeout(timer)
+        resolve()
+      })
+      tlsSocket!.once('error', (err) => {
+        clearTimeout(timer)
+        reject(err)
+      })
+    })
+  }
+  return new Promise((resolve, reject) => {
+    let agent: https.Agent | undefined
+    if (tlsSocket) {
+      const socket = tlsSocket
+      agent = new https.Agent({ keepAlive: false, maxSockets: 1 })
+      agent.createConnection = () => socket
+    }
+    const req = https.request(
+      {
+        host: url.hostname,
+        servername: url.hostname,
+        method,
+        path: `${url.pathname}${url.search}`,
+        headers: { ...headers, Host: url.host },
+        agent,
+      },
+      (res) => {
+        const chunks: Buffer[] = []
+        res.on('data', (chunk: Buffer) => chunks.push(chunk))
+        res.on('end', () => {
+          const respHeaders: Record<string, string> = {}
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (typeof v === 'string') respHeaders[k.toLowerCase()] = v
+            else if (Array.isArray(v)) respHeaders[k.toLowerCase()] = v.join(', ')
+          }
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: respHeaders,
+            body: Buffer.concat(chunks).toString('utf8'),
+          })
+        })
+        res.on('error', reject)
+      },
+    )
+    req.setTimeout(timeoutMs, () => req.destroy(new Error('请求 registry 超时')))
+    req.on('error', reject)
+    req.end()
+  })
 }
 
 function parseImageRef(full: string): ParsedRef | null {
@@ -42,22 +233,18 @@ async function getBearerToken(header: string, repo: string): Promise<string> {
   const url = new URL(params.realm)
   if (params.service) url.searchParams.set('service', params.service)
   url.searchParams.set('scope', params.scope ?? `repository:${repo}:pull`)
-  const res = await fetch(url, { signal: AbortSignal.timeout(15000) })
-  if (!res.ok) throw new Error(`获取 registry token 失败: ${res.status}`)
-  const data = (await res.json()) as { token?: string; access_token?: string }
+  const res = await httpsRequest(url, 'GET', {}, 15000)
+  if (res.status < 200 || res.status >= 300) throw new Error(`获取 registry token 失败: ${res.status}`)
+  const data = JSON.parse(res.body) as { token?: string; access_token?: string }
   const token = data.token ?? data.access_token
   if (!token) throw new Error('registry 未返回 token')
   return token
 }
 
-async function headManifest(host: string, repo: string, tag: string, token?: string) {
+async function headManifest(host: string, repo: string, tag: string, token?: string): Promise<SimpleResponse> {
   const headers: Record<string, string> = { Accept: ACCEPT }
   if (token) headers.Authorization = `Bearer ${token}`
-  return fetch(`https://${host}/v2/${repo}/manifests/${tag}`, {
-    method: 'HEAD',
-    headers,
-    signal: AbortSignal.timeout(15000),
-  })
+  return httpsRequest(new URL(`https://${host}/v2/${repo}/manifests/${tag}`), 'HEAD', headers, 15000)
 }
 
 const digestCache = new Map<string, { digest: string; exp: number }>()
@@ -69,13 +256,13 @@ async function fetchRemoteDigest(ref: ParsedRef): Promise<string> {
   if (cached && cached.exp > Date.now()) return cached.digest
   let res = await headManifest(ref.host, ref.repo, ref.tag)
   if (res.status === 401) {
-    const challenge = res.headers.get('www-authenticate') ?? ''
+    const challenge = res.headers['www-authenticate'] ?? ''
     if (!/^bearer/i.test(challenge)) throw new Error('registry 需要账号认证')
     const token = await getBearerToken(challenge, ref.repo)
     res = await headManifest(ref.host, ref.repo, ref.tag, token)
   }
-  if (!res.ok) throw new Error(`查询远端镜像失败: HTTP ${res.status}`)
-  const digest = res.headers.get('docker-content-digest')
+  if (res.status < 200 || res.status >= 300) throw new Error(`查询远端镜像失败: HTTP ${res.status}`)
+  const digest = res.headers['docker-content-digest']
   if (!digest) throw new Error('远端未返回 Docker-Content-Digest')
   digestCache.set(key, { digest, exp: Date.now() + DIGEST_TTL })
   return digest
@@ -109,9 +296,9 @@ export async function checkUpdates(images: ImageInfo[]): Promise<UpdateCheckMap>
       const img = targets[cursor++]
       try {
         const need = await checkOne(img)
-        if (need !== null) result[img.id] = need
+        result[img.id] = need === true ? 'updatable' : need === false ? 'latest' : 'unknown'
       } catch {
-        // 无法访问 registry 时不写入，前端显示未检测
+        result[img.id] = 'unknown'
       }
     }
   }

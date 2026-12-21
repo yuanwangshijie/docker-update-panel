@@ -27,7 +27,8 @@ export interface ImageInfo {
   containers: number
 }
 
-export type UpdateCheckMap = Record<string, boolean>
+export type UpdateCheckResult = 'updatable' | 'latest' | 'unknown'
+export type UpdateCheckMap = Record<string, UpdateCheckResult>
 
 export type TaskStatus = 'running' | 'success' | 'error'
 
