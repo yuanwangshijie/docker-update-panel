@@ -309,7 +309,7 @@ onUnmounted(() => {
         {{ filter === 'updatable' ? '没有可更新的容器' : '没有容器' }}
       </div>
       <div v-else class="table-scroll">
-        <table class="table">
+        <table class="table table-containers">
           <thead>
             <tr>
               <th>名称</th>
@@ -318,23 +318,25 @@ onUnmounted(() => {
               <th>状态详情</th>
               <th>创建时间</th>
               <th>更新状态</th>
-              <th style="min-width: 320px">操作</th>
+              <th style="min-width: 280px">操作</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="row in filtered" :key="row.id">
               <td>
-                <div class="cell-main">{{ row.name }}</div>
+                <div class="cell-main" :title="row.name">{{ row.name }}</div>
                 <div class="cell-sub mono">{{ row.id.slice(0, 12) }}</div>
               </td>
-              <td><span class="mono">{{ row.image }}</span></td>
+              <td>
+                <span class="mono cell-ellipsis cell-image" :title="row.image">{{ row.image }}</span>
+              </td>
               <td>
                 <span class="tag" :class="`tag-${stateType[row.state] ?? 'default'}`">{{ row.state }}</span>
               </td>
               <td>
                 <span class="cell-ellipsis" :title="row.status" style="display: block">{{ row.status }}</span>
               </td>
-              <td>{{ formatTime(row.created) }}</td>
+              <td class="col-time">{{ formatTime(row.created) }}</td>
               <td>
                 <span v-if="row.updating" class="tag tag-info">更新中</span>
                 <span v-else-if="checking" class="text-muted">检测中...</span>

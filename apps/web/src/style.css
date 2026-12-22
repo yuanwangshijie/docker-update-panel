@@ -348,6 +348,11 @@ body {
   padding: 13px 16px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.05);
   vertical-align: middle;
+  white-space: nowrap;
+}
+
+.table-containers {
+  min-width: 1120px;
 }
 
 .table tbody tr:last-child td {
@@ -364,26 +369,46 @@ body {
 
 .cell-main {
   font-weight: 600;
-}
-
-.cell-sub {
-  font-size: 11px;
-  color: var(--text-muted);
-  margin-top: 3px;
-}
-
-.cell-ellipsis {
   max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.cell-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 3px;
+  white-space: nowrap;
+}
+
+.cell-ellipsis {
+  display: inline-block;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.cell-image {
+  max-width: 340px;
+}
+
+.col-time {
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
 .actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
   align-items: center;
+}
+
+.actions .btn {
+  white-space: nowrap;
 }
 
 .empty {
@@ -652,6 +677,10 @@ body {
 
   .cell-ellipsis {
     max-width: 160px;
+  }
+
+  .cell-image {
+    max-width: 220px;
   }
 
   .modal-overlay {
