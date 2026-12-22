@@ -17,6 +17,7 @@ export interface ContainerInfo {
   status: string
   created: number
   updating: boolean
+  localImage: boolean
 }
 
 export interface ImageInfo {
@@ -28,7 +29,7 @@ export interface ImageInfo {
   containers: number
 }
 
-export type UpdateCheckResult = 'updatable' | 'latest' | 'unknown'
+export type UpdateCheckResult = 'updatable' | 'latest' | 'unknown' | 'local'
 export type UpdateCheckMap = Record<string, UpdateCheckResult>
 
 export type TaskStatus = 'running' | 'success' | 'error'

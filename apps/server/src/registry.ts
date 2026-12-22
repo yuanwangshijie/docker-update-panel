@@ -274,14 +274,14 @@ function localDigests(image: ImageInfo): string[] {
     .filter((d): d is string => Boolean(d))
 }
 
-// 返回 true=有新版本，false=已是最新，null=无法判断
-async function checkOne(image: ImageInfo): Promise<boolean | null> {
+// 返回 true=有新版本，false=已是最新，null=无法判断，local=本地构建无远端仓库
+async function checkOne(image: ImageInfo): Promise<boolean | null | 'local'> {
   const tag = image.repoTags.find((t) => t && !t.endsWith(':<none>'))
   if (!tag) return null
   const ref = parseImageRef(tag)
   if (!ref) return null
   const locals = localDigests(image)
-  if (locals.length === 0) return null
+  if (locals.length === 0) return 'local'
   let remote = ''
   let lastErr: unknown = null
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -308,7 +308,7 @@ export async function checkUpdates(images: ImageInfo[]): Promise<UpdateCheckMap>
       const img = targets[cursor++]
       try {
         const need = await checkOne(img)
-        result[img.id] = need === true ? 'updatable' : need === false ? 'latest' : 'unknown'
+        result[img.id] = need === 'local' ? 'local' : need === true ? 'updatable' : need === false ? 'latest' : 'unknown'
       } catch {
         result[img.id] = 'unknown'
       }

@@ -14,7 +14,8 @@ const keyword = ref('')
 const checkMap = ref<UpdateCheckMap>({})
 const filter = ref<'all' | 'updatable'>('all')
 
-const canUpdate = (row: ContainerInfo) => checkMap.value[row.id] === 'updatable'
+const isLocal = (row: ContainerInfo) => row.localImage || checkMap.value[row.id] === 'local'
+const canUpdate = (row: ContainerInfo) => !isLocal(row) && checkMap.value[row.id] === 'updatable'
 const updatableCount = computed(() => list.value.filter(canUpdate).length)
 const runningCount = computed(() => list.value.filter((c) => c.state === 'running').length)
 
@@ -90,7 +91,7 @@ async function batchUpdate() {
   if (!ids.length || batchStarting.value) return
   batchStarting.value = true
   try {
-    const res = await api.post<{ started: number; skippedSelf: boolean; alreadyUpdating: number }>(
+    const res = await api.post<{ started: number; skippedSelf: boolean; skippedLocal: number; alreadyUpdating: number }>(
       '/api/containers/update-batch',
       { ids },
     )
@@ -101,6 +102,7 @@ async function batchUpdate() {
     }
     toast.info(`已开始后台更新 ${res.started} 个容器`)
     if (res.skippedSelf) toast.info('已跳过面板自身，请单独更新')
+    if (res.skippedLocal) toast.info(`已跳过 ${res.skippedLocal} 个本地构建镜像`)
     await load(true)
     startBatchWatch()
   } catch (err) {
@@ -182,7 +184,7 @@ watch(updateVisible, (visible) => {
 
 function openUpdate(row: ContainerInfo) {
   updateTarget.value = row
-  targetImage.value = row.image.startsWith('sha256:') ? '' : row.image
+  targetImage.value = isLocal(row) || row.image.startsWith('sha256:') ? '' : row.image
   task.value = null
   selfUpdating.value = false
   restarting.value = false
@@ -337,10 +339,13 @@ onUnmounted(() => {
                 <span v-if="row.updating" class="tag tag-info">更新中</span>
                 <span v-else-if="checking" class="text-muted">检测中...</span>
                 <span v-else-if="checkMap[row.id] === undefined" class="text-muted" title="检测请求失败，请点击刷新重试">检测失败</span>
+                <span v-else-if="isLocal(row)" class="tag tag-default" title="本地构建镜像，无远端仓库，面板不会拉取更新">
+                  本地镜像
+                </span>
                 <span
                   v-else-if="checkMap[row.id] === 'unknown'"
                   class="tag tag-default"
-                  title="无法访问 registry，或镜像没有远端 digest（本地构建 / 无标签）"
+                  title="无法访问 registry，或镜像没有远端 digest"
                 >
                   无法检测
                 </span>
@@ -354,7 +359,14 @@ onUnmounted(() => {
               </td>
               <td>
                 <div class="actions">
-                  <button class="btn btn-sm btn-soft-primary" @click="openUpdate(row)">更新</button>
+                  <button
+                    class="btn btn-sm"
+                    :class="isLocal(row) ? 'btn-ghost' : 'btn-soft-primary'"
+                    :title="isLocal(row) ? '本地构建镜像无远端仓库，请在弹窗中填写完整镜像名:标签' : ''"
+                    @click="openUpdate(row)"
+                  >
+                    更新
+                  </button>
                   <button v-if="row.state === 'running'" class="btn btn-sm btn-ghost" @click="doAction(row, 'stop')">停止</button>
                   <button v-else class="btn btn-sm btn-soft-success" @click="doAction(row, 'start')">启动</button>
                   <button class="btn btn-sm btn-ghost" @click="doAction(row, 'restart')">重启</button>

@@ -120,8 +120,17 @@ export function pullImage(docker: Docker, ref: string, log: TaskLog): Promise<vo
   })
 }
 
+export function hasRemoteDigest(info: { RepoDigests?: string[] | null } | null | undefined): boolean {
+  return Boolean(info?.RepoDigests?.length)
+}
+
 // 拉取镜像后与容器当前镜像 ID 对比，判断是否有实际更新
 export async function pullAndCheckChanged(docker: Docker, currentImageId: string | undefined, image: string, log: TaskLog): Promise<boolean> {
+  const existing = await docker.getImage(image).inspect().catch(() => null)
+  if (existing && !hasRemoteDigest(existing)) {
+    log('本地构建镜像，无远端仓库，跳过拉取与更新')
+    return false
+  }
   log('拉取新镜像...')
   await pullImage(docker, image, log)
   log('镜像拉取完成')

@@ -18,7 +18,7 @@ import {
   formatHelperLogs,
   takeSelfUpdateFailure,
 } from './selfupdateHelper.js'
-import { pullAndCheckChanged, updateContainer } from './updater.js'
+import { hasRemoteDigest, pullAndCheckChanged, updateContainer } from './updater.js'
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -199,7 +199,11 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
 
   // 容器
   app.get('/api/containers', auth, async () => {
-    const list = await docker.listContainers({ all: true })
+    const [list, images] = await Promise.all([
+      docker.listContainers({ all: true }),
+      docker.listImages({ all: false }),
+    ])
+    const remoteIds = new Set(images.filter((i) => hasRemoteDigest(i)).map((i) => i.Id))
     const data: ContainerInfo[] = list.map((c) => ({
       id: c.Id,
       name: (c.Names?.[0] ?? '').replace(/^\//, ''),
@@ -209,6 +213,7 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
       status: c.Status,
       created: c.Created,
       updating: updatingContainers.has(c.Id),
+      localImage: !remoteIds.has(c.ImageID),
     }))
     return ok(data)
   })
@@ -218,6 +223,7 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
     const queue: string[] = []
     const seen = new Set<string>()
     let skippedSelf = false
+    let skippedLocal = 0
     let alreadyUpdating = 0
     for (const id of ids) {
       if (seen.has(id)) continue
@@ -233,6 +239,11 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
         continue
       }
       if (info.Config?.Image?.startsWith('sha256:')) continue
+      const img = await docker.getImage(info.Image).inspect().catch(() => null)
+      if (!hasRemoteDigest(img)) {
+        skippedLocal++
+        continue
+      }
       updatingContainers.add(id)
       queue.push(id)
     }
@@ -256,7 +267,7 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
         await Promise.all(Array.from({ length: Math.min(2, queue.length) }, () => worker()))
       })()
     }
-    return ok({ started: queue.length, skippedSelf, alreadyUpdating })
+    return ok({ started: queue.length, skippedSelf, skippedLocal, alreadyUpdating })
   })
 
   app.get('/api/containers/check', auth, async () => {
@@ -310,6 +321,9 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
     const image = body.imageNameAndTag?.trim() || info.Config.Image
     if (image.startsWith('sha256:')) {
       throw new HttpError(400, '当前容器镜像以镜像 ID 记录，请在目标镜像中填写完整镜像名:标签')
+    }
+    if (!body.imageNameAndTag && !hasRemoteDigest(await docker.getImage(image).inspect().catch(() => null))) {
+      throw new HttpError(400, '本地构建镜像无远端仓库可拉取，请在目标镜像中填写完整镜像名:标签')
     }
     if (updatingContainers.has(id)) throw new HttpError(409, '该容器正在更新中，请稍候')
     updatingContainers.add(id)
