@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import type { ContainerInfo, TaskInfo, UpdateCheckMap } from '@docker-update-panel/shared'
+import type { BatchInfo, ContainerInfo, TaskInfo, UpdateCheckMap } from '@docker-update-panel/shared'
 import { api } from '../api'
 import { formatTime } from '../utils/format'
 import Modal from '../components/Modal.vue'
@@ -49,10 +49,12 @@ async function checkUpdates() {
 }
 
 async function load(silent = false) {
+  let loaded = true
   if (!silent) loading.value = true
   try {
     list.value = await api.get<ContainerInfo[]>('/api/containers')
   } catch (err) {
+    loaded = false
     if (!silent) toast.error(err instanceof Error ? err.message : '加载失败')
   } finally {
     if (!silent) loading.value = false
@@ -61,29 +63,67 @@ async function load(silent = false) {
     if (list.value.some((c) => c.updating)) startBatchWatch()
     void checkUpdates()
   }
+  return loaded
 }
 
 // 一键批量更新（后台执行）
 const batchStarting = ref(false)
-let batchTimer: ReturnType<typeof setInterval> | null = null
+let batchTimer: ReturnType<typeof setTimeout> | null = null
+let batchGeneration = 0
 
 function stopBatchWatch() {
+  batchGeneration++
   if (batchTimer) {
-    clearInterval(batchTimer)
+    clearTimeout(batchTimer)
     batchTimer = null
   }
 }
 
 function startBatchWatch() {
   stopBatchWatch()
-  batchTimer = setInterval(async () => {
-    await load(true)
-    if (!list.value.some((c) => c.updating)) {
+  const generation = batchGeneration
+  const tick = async () => {
+    batchTimer = null
+    const loaded = await load(true)
+    if (generation !== batchGeneration) return
+    if (loaded && !list.value.some((c) => c.updating)) {
       stopBatchWatch()
-      toast.success('更新任务已完成')
+      toast.info('批量更新任务已结束')
       void checkUpdates()
+      return
     }
-  }, 1500)
+    batchTimer = setTimeout(tick, loaded ? 1500 : 3000)
+  }
+  batchTimer = setTimeout(tick, 1500)
+}
+
+function pollBatch(batchId: string) {
+  stopBatchWatch()
+  const generation = batchGeneration
+  const tick = async () => {
+    batchTimer = null
+    try {
+      const [batch] = await Promise.all([api.get<BatchInfo>(`/api/batches/${batchId}`), load(true)])
+      if (generation !== batchGeneration) return
+      if (batch.status === 'running') {
+        batchTimer = setTimeout(tick, 1500)
+        return
+      }
+      stopBatchWatch()
+      const result = `成功 ${batch.succeeded} 个，跳过 ${batch.skipped} 个，失败 ${batch.failed} 个`
+      if (batch.failed > 0) toast.error(`批量更新结束：${result}`)
+      else toast.success(`批量更新完成：${result}`)
+      void checkUpdates()
+    } catch (err) {
+      if (generation !== batchGeneration) return
+      if (err instanceof Error && err.message.includes('批量任务不存在或已过期')) {
+        startBatchWatch()
+        return
+      }
+      batchTimer = setTimeout(tick, 3000)
+    }
+  }
+  void tick()
 }
 
 async function batchUpdate() {
@@ -91,20 +131,33 @@ async function batchUpdate() {
   if (!ids.length || batchStarting.value) return
   batchStarting.value = true
   try {
-    const res = await api.post<{ started: number; skippedSelf: boolean; skippedLocal: number; alreadyUpdating: number }>(
+    const res = await api.post<{
+      batchId?: string
+      started: number
+      skippedSelf: boolean
+      skippedLocal: number
+      alreadyUpdating: number
+      alreadyBusy: number
+    }>(
       '/api/containers/update-batch',
       { ids },
     )
     if (res.started === 0) {
-      toast.info(res.skippedSelf ? '面板自身不支持批量更新，请单独更新' : '没有可更新的容器')
+      const reasons: string[] = []
+      if (res.alreadyUpdating > 0) reasons.push(`${res.alreadyUpdating} 个正在更新`)
+      if (res.alreadyBusy > 0) reasons.push(`${res.alreadyBusy} 个正在执行其他操作`)
+      if (res.skippedSelf) reasons.push('面板自身不支持批量更新，请单独更新')
+      if (res.skippedLocal > 0) reasons.push(`已跳过 ${res.skippedLocal} 个本地构建镜像`)
+      toast.info(reasons.join('；') || '没有可更新的容器')
       if (res.alreadyUpdating > 0) startBatchWatch()
       return
     }
     toast.info(`已开始后台更新 ${res.started} 个容器`)
     if (res.skippedSelf) toast.info('已跳过面板自身，请单独更新')
     if (res.skippedLocal) toast.info(`已跳过 ${res.skippedLocal} 个本地构建镜像`)
-    await load(true)
-    startBatchWatch()
+    if (res.alreadyBusy > 0) toast.info(`${res.alreadyBusy} 个容器正在执行其他操作，已跳过`)
+    if (res.batchId) pollBatch(res.batchId)
+    else startBatchWatch()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '批量更新失败')
   } finally {
@@ -169,11 +222,13 @@ const task = ref<TaskInfo | null>(null)
 const selfUpdating = ref(false)
 const restarting = ref(false)
 const logBox = ref<HTMLElement | null>(null)
-let timer: ReturnType<typeof setInterval> | null = null
+let timer: ReturnType<typeof setTimeout> | null = null
+let pollGeneration = 0
 
 function stopPolling() {
+  pollGeneration++
   if (timer) {
-    clearInterval(timer)
+    clearTimeout(timer)
     timer = null
   }
 }
@@ -198,11 +253,15 @@ async function scrollLog() {
 
 function pollTask(taskId: string) {
   stopPolling()
+  const generation = pollGeneration
   const tick = async () => {
+    timer = null
     try {
       const t = await api.get<TaskInfo>(`/api/progress/${taskId}`)
+      if (generation !== pollGeneration) return
       task.value = t
       await scrollLog()
+      if (generation !== pollGeneration) return
       if (t.status !== 'running') {
         stopPolling()
         if (t.status === 'success' && t.skipped) {
@@ -220,8 +279,11 @@ function pollTask(taskId: string) {
           toast.error(t.error ?? '更新失败')
           await load(true)
         }
+        return
       }
+      timer = setTimeout(tick, 800)
     } catch (err) {
+      if (generation !== pollGeneration) return
       stopPolling()
       if (selfUpdating.value) {
         restarting.value = true
@@ -232,7 +294,6 @@ function pollTask(taskId: string) {
       }
     }
   }
-  timer = setInterval(tick, 800)
   void tick()
 }
 
@@ -365,15 +426,16 @@ onUnmounted(() => {
                     class="btn btn-sm"
                     :class="isLocal(row) ? 'btn-ghost' : 'btn-soft-primary'"
                     :title="isLocal(row) ? '本地构建镜像无远端仓库，请在弹窗中填写完整镜像名:标签' : ''"
+                    :disabled="row.updating"
                     @click="openUpdate(row)"
                   >
                     更新
                   </button>
-                  <button v-if="row.state === 'running'" class="btn btn-sm btn-ghost" @click="doAction(row, 'stop')">停止</button>
-                  <button v-else class="btn btn-sm btn-soft-success" @click="doAction(row, 'start')">启动</button>
-                  <button class="btn btn-sm btn-ghost" @click="doAction(row, 'restart')">重启</button>
-                  <button class="btn btn-sm btn-ghost" @click="openRename(row)">重命名</button>
-                  <button class="btn btn-sm btn-ghost-danger" @click="remove(row)">删除</button>
+                  <button v-if="row.state === 'running'" class="btn btn-sm btn-ghost" :disabled="row.updating" @click="doAction(row, 'stop')">停止</button>
+                  <button v-else class="btn btn-sm btn-soft-success" :disabled="row.updating" @click="doAction(row, 'start')">启动</button>
+                  <button class="btn btn-sm btn-ghost" :disabled="row.updating" @click="doAction(row, 'restart')">重启</button>
+                  <button class="btn btn-sm btn-ghost" :disabled="row.updating" @click="openRename(row)">重命名</button>
+                  <button class="btn btn-sm btn-ghost-danger" :disabled="row.updating" @click="remove(row)">删除</button>
                 </div>
               </td>
             </tr>

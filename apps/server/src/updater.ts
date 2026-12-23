@@ -168,7 +168,7 @@ export async function updateContainer(
   const ts = Date.now()
   const tempName = `${name}-new-${ts}`
   const oldName = `${name}-old-${ts}`
-  // 静态 IP 在旧容器停止前无法被新容器占用，需要先停旧容器再创建
+  // 静态 IP 需先停止并让出容器名，再创建新容器
   const networks = info.NetworkSettings?.Networks ?? {}
   const hasStaticIp = Object.values(networks).some(
     (c) => Boolean(c?.IPAMConfig?.IPv4Address || c?.IPAMConfig?.IPv6Address),
@@ -195,26 +195,28 @@ export async function updateContainer(
       }
       oldStopped = true
     }
-    if (!newContainerId) {
+    log('替换容器...')
+    await container.rename({ name: oldName })
+    oldRenamed = true
+    if (hasStaticIp) {
       log('创建新容器...')
       const created = await docker.createContainer(buildCreateOptions(info, image, name))
       newContainerId = created.id
       log('新容器已创建')
     }
-    log('替换容器...')
-    await container.rename({ name: oldName })
-    oldRenamed = true
     const newContainer = docker.getContainer(newContainerId)
     if (!hasStaticIp) await newContainer.rename({ name })
-    await newContainer.start()
-    log('新容器已启动')
-    // 旧容器原本在运行则确认新容器没有启动后立即退出
     if (wasRunning) {
+      await newContainer.start()
+      log('新容器已启动')
+      // 旧容器原本在运行则确认新容器没有启动后立即退出
       await sleep(1500)
       const state = (await newContainer.inspect()).State
       if (state && (!state.Running || state.Restarting)) {
         throw new Error(`新容器启动后未正常运行（状态 ${state.Status}，退出码 ${state.ExitCode}）`)
       }
+    } else {
+      log('旧容器原本未运行，新容器保持停止状态')
     }
   } catch (err) {
     log(`更新失败，开始回滚: ${err instanceof Error ? err.message : String(err)}`)

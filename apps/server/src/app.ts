@@ -6,7 +6,7 @@ import jwt from '@fastify/jwt'
 import fastifyStatic from '@fastify/static'
 import type Docker from 'dockerode'
 import { z } from 'zod'
-import type { ContainerInfo, ImageInfo, TaskInfo } from '@docker-update-panel/shared'
+import type { BatchInfo, ContainerInfo, ImageInfo, TaskInfo } from '@docker-update-panel/shared'
 import type { AppConfig } from './config.js'
 import { dockerErrorMessage } from './docker.js'
 import { checkUpdates, configureRegistryProxy } from './registry.js'
@@ -141,6 +141,20 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
   const app = Fastify({ logger: { level: 'info' } })
   configureRegistryProxy(docker)
   const updatingContainers = new Set<string>()
+  const busyContainers = new Set<string>()
+  const batches = new Map<string, BatchInfo>()
+
+  const beginContainerOperation = (id: string) => {
+    if (busyContainers.has(id)) return false
+    busyContainers.add(id)
+    return true
+  }
+  const finishContainerOperation = (id: string) => {
+    busyContainers.delete(id)
+    updatingContainers.delete(id)
+  }
+  const busyError = (id: string) =>
+    new HttpError(409, updatingContainers.has(id) ? '该容器正在更新中，请稍候' : '该容器正在执行其他操作，请稍候')
 
   app.register(jwt, { secret: config.secretKey })
   app.decorate('authenticate', async (req: FastifyRequest, reply: FastifyReply) => {
@@ -188,6 +202,13 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
     return ok({ error: takeSelfUpdateFailure() })
   })
 
+  app.get('/api/batches/:batchid', auth, async (req) => {
+    const { batchid } = req.params as { batchid: string }
+    const batch = batches.get(batchid)
+    if (!batch) throw new HttpError(404, '批量任务不存在或已过期')
+    return ok(batch)
+  })
+
   // 任务进度
   app.get('/api/progress/:taskid', auth, async (req) => {
     const { taskid } = req.params as { taskid: string }
@@ -225,6 +246,7 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
     let skippedSelf = false
     let skippedLocal = 0
     let alreadyUpdating = 0
+    let alreadyBusy = 0
     for (const id of ids) {
       if (seen.has(id)) continue
       seen.add(id)
@@ -232,42 +254,75 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
         alreadyUpdating++
         continue
       }
-      const info = await docker.getContainer(id).inspect().catch(() => null)
-      if (!info) continue
-      if (isSelfContainer(info as unknown as SelfInspectInfo)) {
-        skippedSelf = true
+      if (!beginContainerOperation(id)) {
+        alreadyBusy++
         continue
       }
-      if (info.Config?.Image?.startsWith('sha256:')) continue
-      const img = await docker.getImage(info.Image).inspect().catch(() => null)
-      if (!hasRemoteDigest(img)) {
-        skippedLocal++
-        continue
+      let queued = false
+      try {
+        const info = await docker.getContainer(id).inspect().catch(() => null)
+        if (!info) continue
+        if (isSelfContainer(info as unknown as SelfInspectInfo)) {
+          skippedSelf = true
+          continue
+        }
+        if (info.Config?.Image?.startsWith('sha256:')) continue
+        const img = await docker.getImage(info.Image).inspect().catch(() => null)
+        if (!hasRemoteDigest(img)) {
+          skippedLocal++
+          continue
+        }
+        updatingContainers.add(id)
+        queue.push(id)
+        queued = true
+      } finally {
+        if (!queued) finishContainerOperation(id)
       }
-      updatingContainers.add(id)
-      queue.push(id)
     }
+    const batchId = queue.length ? newTaskId() : undefined
     if (queue.length) {
+      const now = Date.now()
+      for (const [id, batch] of batches) {
+        if (now - batch.createdAt > 30 * 60 * 1000) batches.delete(id)
+      }
+      const batch: BatchInfo = {
+        batchId: batchId!,
+        status: 'running',
+        total: queue.length,
+        completed: 0,
+        succeeded: 0,
+        skipped: 0,
+        failed: 0,
+        errors: [],
+        createdAt: now,
+      }
+      batches.set(batch.batchId, batch)
       void (async () => {
         let cursor = 0
         const worker = async () => {
           while (cursor < queue.length) {
             const id = queue[cursor++]
             try {
-              await updateContainer(docker, id, undefined, (msg) =>
+              const updated = await updateContainer(docker, id, undefined, (msg) =>
                 console.log(`[batch:${id.slice(0, 12)}] ${msg}`),
               )
+              if (updated === false) batch.skipped++
+              else batch.succeeded++
             } catch (err) {
               console.error(`[batch:${id.slice(0, 12)}] 更新失败: ${err instanceof Error ? err.message : String(err)}`)
+              batch.failed++
+              batch.errors.push(`${id.slice(0, 12)}: ${err instanceof Error ? err.message : String(err)}`)
             } finally {
-              updatingContainers.delete(id)
+              batch.completed++
+              finishContainerOperation(id)
             }
           }
         }
         await Promise.all(Array.from({ length: Math.min(2, queue.length) }, () => worker()))
+        batch.status = batch.failed > 0 ? 'error' : 'success'
       })()
     }
-    return ok({ started: queue.length, skippedSelf, skippedLocal, alreadyUpdating })
+    return ok({ batchId, started: queue.length, skippedSelf, skippedLocal, alreadyUpdating, alreadyBusy })
   })
 
   app.get('/api/containers/check', auth, async () => {
@@ -275,72 +330,95 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
       docker.listContainers({ all: true }),
       docker.listImages({ all: false }),
     ])
-    const usedImageIds = new Set(containers.map((c) => c.ImageID))
-    const updateMap = await checkUpdates(images.filter((i) => usedImageIds.has(i.Id)).map(toImageInfo))
-    const result: Record<string, string> = {}
-    for (const c of containers) {
-      result[c.Id] = updateMap[c.ImageID] ?? 'unknown'
-    }
+    const imageMap = new Map(images.map((image) => [image.Id, toImageInfo(image)]))
+    const targets = containers.flatMap((container) => {
+      const image = imageMap.get(container.ImageID)
+      return image ? [{ key: container.Id, tag: container.Image, image }] : []
+    })
+    const updateMap = await checkUpdates(targets)
+    const result = Object.fromEntries(containers.map((container) => [container.Id, updateMap[container.Id] ?? 'unknown']))
     return ok(result)
   })
 
   for (const action of ['start', 'stop', 'restart'] as const) {
     app.post(`/api/container/:id/${action}`, auth, async (req) => {
       const { id } = parse(IdParam, req.params)
-      const container = docker.getContainer(id) as unknown as Record<string, () => Promise<unknown>>
-      await container[action]()
-      return ok({ id, action })
+      if (!beginContainerOperation(id)) throw busyError(id)
+      try {
+        const container = docker.getContainer(id) as unknown as Record<string, () => Promise<unknown>>
+        await container[action]()
+        return ok({ id, action })
+      } finally {
+        finishContainerOperation(id)
+      }
     })
   }
 
   app.post('/api/container/:id/rename', auth, async (req) => {
     const { id } = parse(IdParam, req.params)
     const { newName } = parse(RenameSchema, req.body)
-    await docker.getContainer(id).rename({ name: newName })
-    return ok({ id, newName })
+    if (!beginContainerOperation(id)) throw busyError(id)
+    try {
+      await docker.getContainer(id).rename({ name: newName })
+      return ok({ id, newName })
+    } finally {
+      finishContainerOperation(id)
+    }
   })
 
   app.delete('/api/container/:id', auth, async (req) => {
     const { id } = parse(IdParam, req.params)
-    const container = docker.getContainer(id)
+    if (!beginContainerOperation(id)) throw busyError(id)
     try {
-      const info = await container.inspect()
-      if (info.State?.Running) await container.stop({ t: 10 })
-    } catch (err) {
-      if ((err as { statusCode?: number }).statusCode !== 404) throw err
+      const container = docker.getContainer(id)
+      try {
+        const info = await container.inspect()
+        if (info.State?.Running) await container.stop({ t: 10 })
+      } catch (err) {
+        if ((err as { statusCode?: number }).statusCode !== 404) throw err
+      }
+      await container.remove({ force: true })
+      return ok({ id })
+    } finally {
+      finishContainerOperation(id)
     }
-    await container.remove({ force: true })
-    return ok({ id })
   })
 
   app.post('/api/container/:id/update', auth, async (req) => {
     const { id } = parse(IdParam, req.params)
     const body = parse(UpdateSchema, req.body ?? {})
-    const container = docker.getContainer(id)
-    const info = (await container.inspect()) as unknown as SelfInspectInfo & { Config: { Image: string } }
-    const image = body.imageNameAndTag?.trim() || info.Config.Image
-    if (image.startsWith('sha256:')) {
-      throw new HttpError(400, '当前容器镜像以镜像 ID 记录，请在目标镜像中填写完整镜像名:标签')
-    }
-    if (!body.imageNameAndTag && !hasRemoteDigest(await docker.getImage(image).inspect().catch(() => null))) {
-      throw new HttpError(400, '本地构建镜像无远端仓库可拉取，请在目标镜像中填写完整镜像名:标签')
-    }
-    if (updatingContainers.has(id)) throw new HttpError(409, '该容器正在更新中，请稍候')
-    updatingContainers.add(id)
-    const taskId = newTaskId()
-    const run = (fn: (log: TaskLog) => Promise<boolean>) => async (log: TaskLog) => {
-      try {
-        return await fn(log)
-      } finally {
-        updatingContainers.delete(id)
+    if (!beginContainerOperation(id)) throw busyError(id)
+    let taskStarted = false
+    try {
+      const container = docker.getContainer(id)
+      const info = (await container.inspect()) as unknown as SelfInspectInfo & { Config: { Image: string } }
+      const image = body.imageNameAndTag?.trim() || info.Config.Image
+      if (image.startsWith('sha256:')) {
+        throw new HttpError(400, '当前容器镜像以镜像 ID 记录，请在目标镜像中填写完整镜像名:标签')
       }
+      if (!body.imageNameAndTag && !hasRemoteDigest(await docker.getImage(image).inspect().catch(() => null))) {
+        throw new HttpError(400, '本地构建镜像无远端仓库可拉取，请在目标镜像中填写完整镜像名:标签')
+      }
+      updatingContainers.add(id)
+      const taskId = newTaskId()
+      const run = (fn: (log: TaskLog) => Promise<boolean>) => async (log: TaskLog) => {
+        try {
+          return await fn(log)
+        } finally {
+          finishContainerOperation(id)
+        }
+      }
+      if (isSelfContainer(info)) {
+        runTask(taskId, run((log) => selfUpdate(docker, info, image, log)))
+        taskStarted = true
+        return ok({ taskId, self: true })
+      }
+      runTask(taskId, run((log) => updateContainer(docker, id, image, log)))
+      taskStarted = true
+      return ok({ taskId })
+    } finally {
+      if (!taskStarted) finishContainerOperation(id)
     }
-    if (isSelfContainer(info)) {
-      runTask(taskId, run((log) => selfUpdate(docker, info, image, log)))
-      return ok({ taskId, self: true })
-    }
-    runTask(taskId, run((log) => updateContainer(docker, id, image, log)))
-    return ok({ taskId })
   })
 
   // 镜像

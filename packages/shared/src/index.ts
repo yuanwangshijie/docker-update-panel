@@ -42,3 +42,15 @@ export interface TaskInfo {
   skipped?: boolean
   createdAt: number
 }
+
+export interface BatchInfo {
+  batchId: string
+  status: 'running' | 'success' | 'error'
+  total: number
+  completed: number
+  succeeded: number
+  skipped: number
+  failed: number
+  errors: string[]
+  createdAt: number
+}

@@ -12,6 +12,12 @@ interface ParsedRef {
   tag: string
 }
 
+export interface UpdateCheckTarget {
+  key: string
+  tag: string
+  image: ImageInfo
+}
+
 interface SimpleResponse {
   status: number
   headers: Record<string, string>
@@ -268,20 +274,41 @@ async function fetchRemoteDigest(ref: ParsedRef): Promise<string> {
   return digest
 }
 
-function localDigests(image: ImageInfo): string[] {
-  return image.repoDigests
-    .map((d) => d.split('@')[1])
-    .filter((d): d is string => Boolean(d))
+function normalizeRepository(input: string): string {
+  const value = input.trim().toLowerCase()
+  const slash = value.indexOf('/')
+  const first = slash === -1 ? value : value.slice(0, slash)
+  let host = 'registry-1.docker.io'
+  let repo = value
+  if (first.includes('.') || first.includes(':') || first === 'localhost') {
+    host = first
+    repo = value.slice(slash + 1)
+  }
+  if (host === 'docker.io' || host === 'index.docker.io' || host === 'registry-1.docker.io') {
+    host = 'registry-1.docker.io'
+    if (!repo.includes('/')) repo = `library/${repo}`
+  }
+  return `${host}/${repo}`
+}
+
+function localDigests(image: ImageInfo, ref: ParsedRef): string[] {
+  const repo = normalizeRepository(`${ref.host}/${ref.repo}`)
+  return image.repoDigests.flatMap((value) => {
+    const at = value.lastIndexOf('@')
+    if (at <= 0) return []
+    if (normalizeRepository(value.slice(0, at)) !== repo) return []
+    return [value.slice(at + 1)]
+  })
 }
 
 // 返回 true=有新版本，false=已是最新，null=无法判断，local=本地构建无远端仓库
-async function checkOne(image: ImageInfo): Promise<boolean | null | 'local'> {
-  const tag = image.repoTags.find((t) => t && !t.endsWith(':<none>'))
-  if (!tag) return null
+async function checkOne(image: ImageInfo, tag: string): Promise<boolean | null | 'local'> {
+  if (!tag || tag.endsWith(':<none>') || tag.startsWith('sha256:') || tag.includes('@')) return null
   const ref = parseImageRef(tag)
   if (!ref) return null
-  const locals = localDigests(image)
-  if (locals.length === 0) return 'local'
+  if (image.repoDigests.length === 0) return 'local'
+  const locals = localDigests(image, ref)
+  if (locals.length === 0) return null
   let remote = ''
   let lastErr: unknown = null
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -298,19 +325,18 @@ async function checkOne(image: ImageInfo): Promise<boolean | null | 'local'> {
   return !locals.includes(remote)
 }
 
-export async function checkUpdates(images: ImageInfo[]): Promise<UpdateCheckMap> {
-  const targets = images.filter((img) => img.repoTags.some((t) => t && !t.endsWith(':<none>')))
+export async function checkUpdates(targets: UpdateCheckTarget[]): Promise<UpdateCheckMap> {
   const result: UpdateCheckMap = {}
   const concurrency = 6
   let cursor = 0
   const worker = async () => {
     while (cursor < targets.length) {
-      const img = targets[cursor++]
+      const target = targets[cursor++]
       try {
-        const need = await checkOne(img)
-        result[img.id] = need === 'local' ? 'local' : need === true ? 'updatable' : need === false ? 'latest' : 'unknown'
+        const need = await checkOne(target.image, target.tag)
+        result[target.key] = need === 'local' ? 'local' : need === true ? 'updatable' : need === false ? 'latest' : 'unknown'
       } catch {
-        result[img.id] = 'unknown'
+        result[target.key] = 'unknown'
       }
     }
   }
