@@ -4,10 +4,11 @@ Docker 容器更新与管理面板。前端 Vue3 + 原生 CSS（无 UI 框架）
 
 ## 功能
 
-- 容器：列表、启动、停止、重启、重命名、删除
-- 一键更新容器：可指定镜像与 tag，更新失败自动回滚旧容器
+- 容器：列表、详情、启动、停止、暂停状态保留、重启、重命名、删除
+- 一键更新容器：按容器实际镜像引用检测更新，可指定镜像与 tag，失败自动回滚旧容器
 - 更新进度：提交任务后轮询查看实时日志
-- 镜像：列表、检测更新（比对本地与远端 registry digest）、删除、清理无标签/未使用镜像
+- 批量更新：选择容器后后台执行，结果保留 30 分钟
+- 镜像：列表、使用情况筛选和删除未使用镜像
 - 鉴权：`secretKey` 登录，JWT 保护接口
 
 ## 目录结构
@@ -37,6 +38,14 @@ pnpm --filter @docker-update-panel/web dev
 
 打开 http://localhost:5173 ，使用 `secretKey` 登录。
 
+运行检查：
+
+```bash
+pnpm typecheck
+pnpm test
+pnpm build
+```
+
 ## 环境变量
 
 | 变量 | 说明 | 默认值 |
@@ -45,6 +54,10 @@ pnpm --filter @docker-update-panel/web dev
 | `PORT` | 监听端口 | `3000`（容器内 `25173`） |
 | `DOCKER_HOST` | Docker 地址，如 `unix:///var/run/docker.sock` | 平台默认 |
 | `WEB_DIST` | 前端产物目录 | `../../web/dist` |
+| `TRUST_PROXY` | 是否信任反向代理头；面板在 Nginx/Caddy 后应设置为可信代理 IP/CIDR | `false` |
+| `DOCKER_AUTH_CONFIG` | Docker `config.json` 同格式的认证内容，供私有 Registry 检测使用；未设置时尝试读取 `~/.docker/config.json` | - |
+
+更新任务和批量结果只保存在内存中，面板重启后会丢失。普通容器更新不会执行全局镜像或构建缓存清理。
 
 ## 部署
 
@@ -91,3 +104,9 @@ docker run -d --name docker-update-panel --restart always \
 ```
 
 访问 http://服务器IP:25173 。
+
+## 部署安全
+
+- Docker Socket 等价于宿主机 root 权限，管理端口只应暴露给可信网络。
+- 公网访问必须经过 HTTPS 反向代理，并阻止绕过代理直接访问面板端口。
+- 在反向代理后部署时设置 `TRUST_PROXY`，避免登录限流错误共享代理 IP。

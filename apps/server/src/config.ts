@@ -4,6 +4,15 @@ export interface AppConfig {
   secretKey: string
   dockerHost: string
   webDist: string
+  trustProxy: boolean | string
+}
+
+function parseTrustProxy(value: string | undefined): boolean | string {
+  if (!value) return false
+  const normalized = value.trim().toLowerCase()
+  if (['1', 'true', 'yes', '*'].includes(normalized)) return true
+  if (['0', 'false', 'no'].includes(normalized)) return false
+  return value.trim()
 }
 
 export function loadConfig(): AppConfig {
@@ -17,5 +26,6 @@ export function loadConfig(): AppConfig {
     secretKey,
     dockerHost: process.env.DOCKER_HOST ?? '',
     webDist: process.env.WEB_DIST ?? '',
+    trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
   }
 }

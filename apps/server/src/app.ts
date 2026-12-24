@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -11,6 +12,7 @@ import type { AppConfig } from './config.js'
 import { dockerErrorMessage } from './docker.js'
 import { checkUpdates, configureRegistryProxy } from './registry.js'
 import { getTask, newTaskId, runTask, type TaskLog } from './tasks.js'
+import { hasRemoteRepositoryDigest } from './imageRef.js'
 import {
   HELPER_NAME_PREFIX,
   collectSelfUpdateResult,
@@ -18,7 +20,7 @@ import {
   formatHelperLogs,
   takeSelfUpdateFailure,
 } from './selfupdateHelper.js'
-import { hasRemoteDigest, pullAndCheckChanged, updateContainer } from './updater.js'
+import { pullAndCheckChanged, updateContainer } from './updater.js'
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -40,6 +42,12 @@ function parse<T>(schema: z.ZodType<T>, data: unknown): T {
   const r = schema.safeParse(data)
   if (!r.success) throw new HttpError(400, r.error.issues[0]?.message ?? '参数错误')
   return r.data
+}
+
+function secretsEqual(left: string, right: string): boolean {
+  const a = Buffer.from(left)
+  const b = Buffer.from(right)
+  return a.length === b.length && timingSafeEqual(a, b)
 }
 
 function toImageInfo(i: {
@@ -101,7 +109,7 @@ function isSelfContainer(info: SelfInspectInfo): boolean {
 // 面板自身无法在停止自己后继续重建，改由挂载 docker.sock 的辅助容器完成替换
 async function selfUpdate(docker: Docker, info: SelfInspectInfo, image: string, log: TaskLog): Promise<boolean> {
   log('检测到更新面板自身，将使用辅助容器完成更新')
-  const changed = await pullAndCheckChanged(docker, info.Image, image, log)
+  const changed = await pullAndCheckChanged(docker, info.Image, info.Config?.Image ?? image, image, log)
   if (!changed) return false
   const socketMount = info.Mounts?.find((m) => m.Destination === '/var/run/docker.sock')
   if (!socketMount?.Source) throw new Error('未检测到 /var/run/docker.sock 挂载，无法自动更新面板自身')
@@ -138,11 +146,18 @@ async function selfUpdate(docker: Docker, info: SelfInspectInfo, image: string, 
 }
 
 export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
-  const app = Fastify({ logger: { level: 'info' } })
+  const app = Fastify({ logger: { level: 'info' }, trustProxy: config.trustProxy })
   configureRegistryProxy(docker)
   const updatingContainers = new Set<string>()
   const busyContainers = new Set<string>()
   const batches = new Map<string, BatchInfo>()
+
+  const cleanupBatches = () => {
+    const now = Date.now()
+    for (const [id, batch] of batches) {
+      if (now - batch.createdAt > 30 * 60 * 1000) batches.delete(id)
+    }
+  }
 
   const beginContainerOperation = (id: string) => {
     if (busyContainers.has(id)) return false
@@ -184,7 +199,7 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
     const rec = loginFailures.get(key)
     if (rec && rec.count >= 5) throw new HttpError(429, '密码错误次数过多，请 5 分钟后再试')
     const body = parse(LoginSchema, req.body)
-    if (body.secretKey !== config.secretKey) {
+    if (!secretsEqual(body.secretKey, config.secretKey)) {
       loginFailures.set(key, {
         count: (rec?.count ?? 0) + 1,
         resetAt: now + 5 * 60 * 1000,
@@ -204,6 +219,7 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
 
   app.get('/api/batches/:batchid', auth, async (req) => {
     const { batchid } = req.params as { batchid: string }
+    cleanupBatches()
     const batch = batches.get(batchid)
     if (!batch) throw new HttpError(404, '批量任务不存在或已过期')
     return ok(batch)
@@ -224,7 +240,7 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
       docker.listContainers({ all: true }),
       docker.listImages({ all: false }),
     ])
-    const remoteIds = new Set(images.filter((i) => hasRemoteDigest(i)).map((i) => i.Id))
+    const imageMap = new Map(images.map((image) => [image.Id, image]))
     const data: ContainerInfo[] = list.map((c) => ({
       id: c.Id,
       name: (c.Names?.[0] ?? '').replace(/^\//, ''),
@@ -234,12 +250,13 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
       status: c.Status,
       created: c.Created,
       updating: updatingContainers.has(c.Id),
-      localImage: !remoteIds.has(c.ImageID),
+      localImage: !hasRemoteRepositoryDigest(imageMap.get(c.ImageID), c.Image),
     }))
     return ok(data)
   })
 
   app.post('/api/containers/update-batch', auth, async (req) => {
+    cleanupBatches()
     const { ids } = parse(BatchUpdateSchema, req.body ?? {})
     const queue: string[] = []
     const seen = new Set<string>()
@@ -247,7 +264,10 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
     let skippedLocal = 0
     let alreadyUpdating = 0
     let alreadyBusy = 0
-    for (const id of ids) {
+    for (const requestedId of ids) {
+      const info = await docker.getContainer(requestedId).inspect().catch(() => null)
+      if (!info) continue
+      const id = String(info.Id)
       if (seen.has(id)) continue
       seen.add(id)
       if (updatingContainers.has(id)) {
@@ -260,15 +280,13 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
       }
       let queued = false
       try {
-        const info = await docker.getContainer(id).inspect().catch(() => null)
-        if (!info) continue
         if (isSelfContainer(info as unknown as SelfInspectInfo)) {
           skippedSelf = true
           continue
         }
         if (info.Config?.Image?.startsWith('sha256:')) continue
         const img = await docker.getImage(info.Image).inspect().catch(() => null)
-        if (!hasRemoteDigest(img)) {
+        if (!hasRemoteRepositoryDigest(img, info.Config.Image)) {
           skippedLocal++
           continue
         }
@@ -282,9 +300,6 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
     const batchId = queue.length ? newTaskId() : undefined
     if (queue.length) {
       const now = Date.now()
-      for (const [id, batch] of batches) {
-        if (now - batch.createdAt > 30 * 60 * 1000) batches.delete(id)
-      }
       const batch: BatchInfo = {
         batchId: batchId!,
         status: 'running',
@@ -364,7 +379,7 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
       statusDetail: info.State.Status,
       created: Math.floor(new Date(info.Created).getTime() / 1000),
       updating: updatingContainers.has(info.Id),
-      localImage: !hasRemoteDigest(imageInfo),
+      localImage: !hasRemoteRepositoryDigest(imageInfo, info.Config.Image),
       startedAt: info.State.StartedAt,
       finishedAt: info.State.FinishedAt,
       restartCount: info.RestartCount,
@@ -383,7 +398,8 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
 
   for (const action of ['start', 'stop', 'restart'] as const) {
     app.post(`/api/container/:id/${action}`, auth, async (req) => {
-      const { id } = parse(IdParam, req.params)
+      const requested = parse(IdParam, req.params).id
+      const id = String((await docker.getContainer(requested).inspect()).Id)
       if (!beginContainerOperation(id)) throw busyError(id)
       try {
         const container = docker.getContainer(id) as unknown as Record<string, () => Promise<unknown>>
@@ -396,8 +412,9 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
   }
 
   app.post('/api/container/:id/rename', auth, async (req) => {
-    const { id } = parse(IdParam, req.params)
+    const requested = parse(IdParam, req.params).id
     const { newName } = parse(RenameSchema, req.body)
+    const id = String((await docker.getContainer(requested).inspect()).Id)
     if (!beginContainerOperation(id)) throw busyError(id)
     try {
       await docker.getContainer(id).rename({ name: newName })
@@ -408,7 +425,8 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
   })
 
   app.delete('/api/container/:id', auth, async (req) => {
-    const { id } = parse(IdParam, req.params)
+    const requested = parse(IdParam, req.params).id
+    const id = String((await docker.getContainer(requested).inspect()).Id)
     if (!beginContainerOperation(id)) throw busyError(id)
     try {
       const container = docker.getContainer(id)
@@ -426,8 +444,9 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
   })
 
   app.post('/api/container/:id/update', auth, async (req) => {
-    const { id } = parse(IdParam, req.params)
+    const requested = parse(IdParam, req.params).id
     const body = parse(UpdateSchema, req.body ?? {})
+    const id = String((await docker.getContainer(requested).inspect()).Id)
     if (!beginContainerOperation(id)) throw busyError(id)
     let taskStarted = false
     try {
@@ -437,7 +456,10 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
       if (image.startsWith('sha256:')) {
         throw new HttpError(400, '当前容器镜像以镜像 ID 记录，请在目标镜像中填写完整镜像名:标签')
       }
-      if (!body.imageNameAndTag && !hasRemoteDigest(await docker.getImage(image).inspect().catch(() => null))) {
+      if (
+        !body.imageNameAndTag &&
+        !hasRemoteRepositoryDigest(await docker.getImage(image).inspect().catch(() => null), image)
+      ) {
         throw new HttpError(400, '本地构建镜像无远端仓库可拉取，请在目标镜像中填写完整镜像名:标签')
       }
       updatingContainers.add(id)

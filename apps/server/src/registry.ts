@@ -1,16 +1,14 @@
+import { existsSync, readFileSync } from 'node:fs'
 import https from 'node:https'
 import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
 import tls from 'node:tls'
 import type { ImageInfo, UpdateCheckMap } from '@docker-update-panel/shared'
+import { parseImageReference, repositoryDigests, type ImageReference } from './imageRef.js'
 
 const ACCEPT =
   'application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json'
-
-interface ParsedRef {
-  host: string
-  repo: string
-  tag: string
-}
 
 export interface UpdateCheckTarget {
   key: string
@@ -206,31 +204,40 @@ async function httpsRequest(
   })
 }
 
-function parseImageRef(full: string): ParsedRef | null {
-  let ref = full.split('@')[0]
-  if (!ref) return null
-  let tag = 'latest'
-  const lastColon = ref.lastIndexOf(':')
-  const lastSlash = ref.lastIndexOf('/')
-  if (lastColon > lastSlash) {
-    tag = ref.slice(lastColon + 1)
-    ref = ref.slice(0, lastColon)
-  }
-  const firstSlash = ref.indexOf('/')
-  const first = firstSlash === -1 ? ref : ref.slice(0, firstSlash)
-  let host = 'registry-1.docker.io'
-  let repo: string
-  if (first.includes('.') || first.includes(':') || first === 'localhost') {
-    host = first
-    repo = ref.slice(firstSlash + 1)
-  } else {
-    repo = firstSlash === -1 ? `library/${ref}` : ref
-  }
-  if (!repo || !tag || tag === '<none>') return null
-  return { host, repo, tag }
+function registryHost(value: string): string {
+  const host = value.replace(/^[a-z]+:\/\//i, '').split('/')[0]?.toLowerCase() ?? ''
+  return ['docker.io', 'index.docker.io', 'registry-1.docker.io'].includes(host) ? 'registry-1.docker.io' : host
 }
 
-async function getBearerToken(header: string, repo: string): Promise<string> {
+export function registryAuthorization(host: string, configText?: string): string | undefined {
+  let raw = configText ?? process.env.DOCKER_AUTH_CONFIG ?? ''
+  if (!raw) {
+    const directory = process.env.DOCKER_CONFIG || path.join(os.homedir(), '.docker')
+    const file = path.join(directory, 'config.json')
+    if (!existsSync(file)) return undefined
+    try {
+      raw = readFileSync(file, 'utf8')
+    } catch {
+      return undefined
+    }
+  }
+  try {
+    const data = JSON.parse(raw) as { auths?: Record<string, { auth?: string; username?: string; password?: string }> }
+    const target = registryHost(host)
+    for (const [key, value] of Object.entries(data.auths ?? {})) {
+      if (registryHost(key) !== target) continue
+      if (value.auth) return `Basic ${value.auth}`
+      if (value.username !== undefined && value.password !== undefined) {
+        return `Basic ${Buffer.from(`${value.username}:${value.password}`).toString('base64')}`
+      }
+    }
+  } catch {
+    // 无效凭据配置按匿名处理
+  }
+  return undefined
+}
+
+async function getBearerToken(header: string, repo: string, authorization?: string): Promise<string> {
   const params: Record<string, string> = {}
   const re = /(\w+)="([^"]*)"/g
   let m: RegExpExecArray | null
@@ -239,7 +246,7 @@ async function getBearerToken(header: string, repo: string): Promise<string> {
   const url = new URL(params.realm)
   if (params.service) url.searchParams.set('service', params.service)
   url.searchParams.set('scope', params.scope ?? `repository:${repo}:pull`)
-  const res = await httpsRequest(url, 'GET', {}, 15000)
+  const res = await httpsRequest(url, 'GET', authorization ? { Authorization: authorization } : {}, 15000)
   if (res.status < 200 || res.status >= 300) throw new Error(`获取 registry token 失败: ${res.status}`)
   const data = JSON.parse(res.body) as { token?: string; access_token?: string }
   const token = data.token ?? data.access_token
@@ -247,25 +254,30 @@ async function getBearerToken(header: string, repo: string): Promise<string> {
   return token
 }
 
-async function headManifest(host: string, repo: string, tag: string, token?: string): Promise<SimpleResponse> {
+async function headManifest(host: string, repo: string, tag: string, authorization?: string): Promise<SimpleResponse> {
   const headers: Record<string, string> = { Accept: ACCEPT }
-  if (token) headers.Authorization = `Bearer ${token}`
+  if (authorization) headers.Authorization = authorization
   return httpsRequest(new URL(`https://${host}/v2/${repo}/manifests/${tag}`), 'HEAD', headers, 15000)
 }
 
 const digestCache = new Map<string, { digest: string; exp: number }>()
 const DIGEST_TTL = 60 * 1000
 
-async function fetchRemoteDigest(ref: ParsedRef): Promise<string> {
+async function fetchRemoteDigest(ref: ImageReference): Promise<string> {
+  if (!ref.tag) throw new Error('缺少镜像标签')
   const key = `${ref.host}/${ref.repo}:${ref.tag}`
   const cached = digestCache.get(key)
   if (cached && cached.exp > Date.now()) return cached.digest
-  let res = await headManifest(ref.host, ref.repo, ref.tag)
+  const basic = registryAuthorization(ref.host)
+  let res = await headManifest(ref.host, ref.repo, ref.tag, basic)
   if (res.status === 401) {
     const challenge = res.headers['www-authenticate'] ?? ''
-    if (!/^bearer/i.test(challenge)) throw new Error('registry 需要账号认证')
-    const token = await getBearerToken(challenge, ref.repo)
-    res = await headManifest(ref.host, ref.repo, ref.tag, token)
+    if (/^bearer/i.test(challenge)) {
+      const token = await getBearerToken(challenge, ref.repo, basic)
+      res = await headManifest(ref.host, ref.repo, ref.tag, `Bearer ${token}`)
+    } else if (!basic) {
+      throw new Error('registry 需要账号认证，请配置 DOCKER_AUTH_CONFIG')
+    }
   }
   if (res.status < 200 || res.status >= 300) throw new Error(`查询远端镜像失败: HTTP ${res.status}`)
   const digest = res.headers['docker-content-digest']
@@ -274,40 +286,13 @@ async function fetchRemoteDigest(ref: ParsedRef): Promise<string> {
   return digest
 }
 
-function normalizeRepository(input: string): string {
-  const value = input.trim().toLowerCase()
-  const slash = value.indexOf('/')
-  const first = slash === -1 ? value : value.slice(0, slash)
-  let host = 'registry-1.docker.io'
-  let repo = value
-  if (first.includes('.') || first.includes(':') || first === 'localhost') {
-    host = first
-    repo = value.slice(slash + 1)
-  }
-  if (host === 'docker.io' || host === 'index.docker.io' || host === 'registry-1.docker.io') {
-    host = 'registry-1.docker.io'
-    if (!repo.includes('/')) repo = `library/${repo}`
-  }
-  return `${host}/${repo}`
-}
-
-function localDigests(image: ImageInfo, ref: ParsedRef): string[] {
-  const repo = normalizeRepository(`${ref.host}/${ref.repo}`)
-  return image.repoDigests.flatMap((value) => {
-    const at = value.lastIndexOf('@')
-    if (at <= 0) return []
-    if (normalizeRepository(value.slice(0, at)) !== repo) return []
-    return [value.slice(at + 1)]
-  })
-}
-
 // 返回 true=有新版本，false=已是最新，null=无法判断，local=本地构建无远端仓库
 async function checkOne(image: ImageInfo, tag: string): Promise<boolean | null | 'local'> {
   if (!tag || tag.endsWith(':<none>') || tag.startsWith('sha256:') || tag.includes('@')) return null
-  const ref = parseImageRef(tag)
+  const ref = parseImageReference(tag)
   if (!ref) return null
   if (image.repoDigests.length === 0) return 'local'
-  const locals = localDigests(image, ref)
+  const locals = repositoryDigests({ RepoDigests: image.repoDigests }, ref)
   if (locals.length === 0) return null
   let remote = ''
   let lastErr: unknown = null

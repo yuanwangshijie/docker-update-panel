@@ -37,5 +37,6 @@ export function newTaskId(): string {
 }
 
 export function getTask(taskId: string): TaskInfo | undefined {
+  cleanup()
   return tasks.get(taskId)
 }
