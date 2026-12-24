@@ -8,10 +8,19 @@ import { confirmDialog } from '../composables/confirm'
 
 const list = ref<ImageInfo[]>([])
 const loading = ref(false)
-const filter = ref<'all' | 'unused'>('all')
+const keyword = ref('')
+const filter = ref<'all' | 'used' | 'unused'>('all')
 const unusedCount = computed(() => list.value.filter((img) => img.containers === 0).length)
 const usedCount = computed(() => list.value.filter((img) => img.containers > 0).length)
-const filtered = computed(() => (filter.value === 'unused' ? list.value.filter((img) => img.containers === 0) : list.value))
+const filtered = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
+  return list.value.filter((img) => {
+    if (filter.value === 'unused' && img.containers > 0) return false
+    if (filter.value === 'used' && img.containers === 0) return false
+    if (!kw) return true
+    return img.repoTags.some((tag) => tag.toLowerCase().includes(kw)) || img.id.toLowerCase().includes(kw)
+  })
+})
 
 async function load() {
   loading.value = true
@@ -45,79 +54,422 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="page">
-    <div class="page-header" style="justify-content: flex-end">
-      <button class="btn" :disabled="loading" @click="load">
+  <div class="page images-page">
+    <div class="stats">
+      <button class="stat" :class="{ active: filter === 'all' }" @click="filter = 'all'">
+        <span class="stat-label">镜像总数</span>
+        <span class="stat-value">{{ list.length }}</span>
+        <span class="stat-hint">查看全部镜像</span>
+      </button>
+      <button class="stat" :class="{ active: filter === 'used' }" @click="filter = 'used'">
+        <span class="stat-label">使用中</span>
+        <span class="stat-value stat-success">{{ usedCount }}</span>
+        <span class="stat-hint">至少被一个容器引用</span>
+      </button>
+      <button class="stat" :class="{ active: filter === 'unused' }" @click="filter = 'unused'">
+        <span class="stat-label">未使用</span>
+        <span class="stat-value stat-warning">{{ unusedCount }}</span>
+        <span class="stat-hint">可安全清理</span>
+      </button>
+    </div>
+
+    <div class="image-command-bar">
+      <label class="image-search">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" />
+          <path d="m20 20-4-4" />
+        </svg>
+        <input v-model="keyword" placeholder="搜索镜像名称或 ID" />
+      </label>
+      <div class="image-filters">
+        <button :class="{ active: filter === 'all' }" @click="filter = 'all'">全部 <span>{{ list.length }}</span></button>
+        <button :class="{ active: filter === 'used' }" @click="filter = 'used'">使用中 <span>{{ usedCount }}</span></button>
+        <button :class="{ active: filter === 'unused' }" @click="filter = 'unused'">未使用 <span>{{ unusedCount }}</span></button>
+      </div>
+      <button class="btn btn-sm" :disabled="loading" @click="load">
         <span v-if="loading" class="spinner" />
         刷新
       </button>
     </div>
 
-    <div class="stats">
-      <div class="stat">
-        <span class="stat-label">镜像总数</span>
-        <span class="stat-value">{{ list.length }}</span>
+    <div class="table-wrap image-list">
+      <div v-if="loading && list.length === 0" class="image-skeleton">
+        <div v-for="n in 4" :key="n" class="image-skeleton-row">
+          <span class="skeleton image-name" />
+          <span class="skeleton image-id" />
+          <span class="skeleton image-size" />
+          <span class="skeleton image-action" />
+        </div>
       </div>
-      <div class="stat">
-        <span class="stat-label">使用中</span>
-        <span class="stat-value stat-success">{{ usedCount }}</span>
+      <div v-else-if="filtered.length === 0" class="image-empty">
+        <div class="image-empty-icon">
+          <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M3 5h18v14H3z" />
+            <path d="M3 15l5-5 4 4 3-3 6 6" />
+          </svg>
+        </div>
+        <strong>{{ keyword || filter !== 'all' ? '没有符合条件的镜像' : '还没有镜像' }}</strong>
+        <span>{{ filter === 'unused' ? '当前没有可以清理的未使用镜像' : '拉取镜像后，它们会显示在这里' }}</span>
+        <button v-if="keyword || filter !== 'all'" class="btn btn-sm" @click="keyword = ''; filter = 'all'">清除筛选</button>
       </div>
-      <div class="stat">
-        <span class="stat-label">未使用</span>
-        <span class="stat-value stat-warning">{{ unusedCount }}</span>
-      </div>
-    </div>
+      <template v-else>
+        <div class="table-scroll image-table">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>镜像</th>
+                <th>镜像 ID</th>
+                <th>大小与创建时间</th>
+                <th>使用状态</th>
+                <th class="image-action-column">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in filtered" :key="row.id" :class="{ unused: row.containers === 0 }">
+                <td>
+                  <div v-if="tagsOf(row).length" class="image-tags">
+                    <span v-for="tag in tagsOf(row)" :key="tag" class="mono" :title="tag">{{ tag }}</span>
+                  </div>
+                  <span v-else class="tag tag-default">&lt;none&gt;</span>
+                </td>
+                <td><span class="mono image-digest">{{ row.id.replace('sha256:', '').slice(0, 12) }}</span></td>
+                <td>
+                  <div class="image-meta">
+                    <strong>{{ formatBytes(row.size) }}</strong>
+                    <span>{{ formatTime(row.created) }}</span>
+                  </div>
+                </td>
+                <td>
+                  <span class="tag" :class="row.containers > 0 ? 'tag-info' : 'tag-default'">
+                    {{ row.containers > 0 ? `使用中 · ${row.containers}` : '未使用' }}
+                  </span>
+                </td>
+                <td class="image-action-column">
+                  <button v-if="row.containers === 0" class="btn btn-sm btn-ghost-danger" @click="remove(row)">删除</button>
+                  <span v-else class="text-muted">正在引用</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
 
-    <div class="toolbar" style="margin-bottom: 12px">
-      <button class="btn btn-sm" :class="filter === 'all' ? 'btn-primary' : ''" @click="filter = 'all'">
-        全部 ({{ list.length }})
-      </button>
-      <button class="btn btn-sm" :class="filter === 'unused' ? 'btn-primary' : ''" @click="filter = 'unused'">
-        未使用 ({{ unusedCount }})
-      </button>
-    </div>
-
-    <div class="table-wrap">
-      <div v-if="loading && list.length === 0" class="empty">加载中...</div>
-      <div v-else-if="filtered.length === 0" class="empty">
-        {{ filter === 'unused' ? '没有未使用的镜像' : '没有镜像' }}
-      </div>
-      <div v-else class="table-scroll">
-        <table class="table">
-          <thead>
-            <tr>
-              <th>镜像</th>
-              <th>镜像 ID</th>
-              <th>大小</th>
-              <th>创建时间</th>
-              <th>使用状态</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="row in filtered" :key="row.id">
-              <td>
+        <div class="image-cards">
+          <article v-for="row in filtered" :key="row.id" class="image-card">
+            <div class="image-card-head">
+              <div class="image-tags">
                 <template v-if="tagsOf(row).length">
-                  <div v-for="t in tagsOf(row)" :key="t" class="mono">{{ t }}</div>
+                  <span v-for="tag in tagsOf(row)" :key="tag" class="mono">{{ tag }}</span>
                 </template>
                 <span v-else class="tag tag-default">&lt;none&gt;</span>
-              </td>
-              <td><span class="mono text-dim">{{ row.id.replace('sha256:', '').slice(0, 12) }}</span></td>
-              <td>{{ formatBytes(row.size) }}</td>
-              <td>{{ formatTime(row.created) }}</td>
-              <td>
-                <span class="tag" :class="row.containers > 0 ? 'tag-info' : 'tag-default'">
-                  {{ row.containers > 0 ? `使用中 (${row.containers})` : '未使用' }}
-                </span>
-              </td>
-              <td>
-                <button v-if="row.containers === 0" class="btn btn-sm btn-ghost-danger" @click="remove(row)">删除</button>
-                <span v-else class="text-muted">—</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+              </div>
+              <span class="tag" :class="row.containers > 0 ? 'tag-info' : 'tag-default'">
+                {{ row.containers > 0 ? `使用中 · ${row.containers}` : '未使用' }}
+              </span>
+            </div>
+            <div class="image-card-info">
+              <span class="mono">{{ row.id.replace('sha256:', '').slice(0, 12) }}</span>
+              <span>{{ formatBytes(row.size) }}</span>
+              <span>{{ formatTime(row.created) }}</span>
+            </div>
+            <button v-if="row.containers === 0" class="btn btn-sm btn-ghost-danger" @click="remove(row)">删除未使用镜像</button>
+          </article>
+        </div>
+      </template>
     </div>
   </div>
 </template>
+
+<style scoped>
+.image-command-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: rgba(15, 21, 30, 0.82);
+}
+
+.image-search {
+  display: flex;
+  width: min(320px, 100%);
+  height: 34px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: rgba(7, 12, 19, 0.72);
+  color: var(--text-muted);
+}
+
+.image-search:focus-within {
+  border-color: rgba(79, 140, 255, 0.55);
+  box-shadow: 0 0 0 3px rgba(79, 140, 255, 0.1);
+}
+
+.image-search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+.image-search input::placeholder {
+  color: var(--text-muted);
+}
+
+.image-filters {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: rgba(7, 12, 19, 0.55);
+}
+
+.image-filters button {
+  border: 0;
+  border-radius: 6px;
+  padding: 5px 10px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.image-filters button span {
+  color: var(--text-muted);
+}
+
+.image-filters button.active {
+  background: var(--panel-3);
+  color: #dce9ff;
+}
+
+.image-command-bar > .btn {
+  margin-left: auto;
+}
+
+.image-tags {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.image-tags > span:not(.tag) {
+  display: block;
+  max-width: 360px;
+  overflow: hidden;
+  color: #c0cede;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.image-digest {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.image-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.image-meta strong {
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.image-meta span {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.image-action-column {
+  width: 1%;
+  text-align: right !important;
+  white-space: nowrap;
+}
+
+.table tbody tr.unused td:first-child {
+  box-shadow: inset 3px 0 0 rgba(242, 184, 75, 0.55);
+}
+
+.image-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 54px 20px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.image-empty strong {
+  color: var(--text-dim);
+}
+
+.image-empty span {
+  font-size: 12px;
+}
+
+.image-empty-icon {
+  display: grid;
+  width: 52px;
+  height: 52px;
+  margin-bottom: 4px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: rgba(79, 140, 255, 0.07);
+  color: #6e91cc;
+}
+
+.image-skeleton {
+  padding: 4px 16px;
+}
+
+.image-skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  height: 62px;
+  border-bottom: 1px solid rgba(132, 160, 196, 0.08);
+}
+
+.skeleton {
+  height: 12px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(132, 160, 196, 0.08), rgba(132, 160, 196, 0.18), rgba(132, 160, 196, 0.08));
+  background-size: 220% 100%;
+  animation: image-shimmer 1.4s ease infinite;
+}
+
+.image-name {
+  width: 28%;
+}
+
+.image-id {
+  width: 14%;
+}
+
+.image-size {
+  width: 20%;
+}
+
+.image-action {
+  width: 10%;
+  margin-left: auto;
+}
+
+.image-cards {
+  display: none;
+}
+
+@keyframes image-shimmer {
+  to {
+    background-position: -220% 0;
+  }
+}
+
+@media (max-width: 900px) {
+  .image-command-bar {
+    flex-wrap: wrap;
+  }
+
+  .image-search {
+    width: 100%;
+  }
+
+  .image-filters {
+    overflow-x: auto;
+  }
+
+  .image-command-bar > .btn {
+    margin-left: auto;
+  }
+}
+
+@media (max-width: 720px) {
+  .images-page {
+    padding: 14px 12px 28px;
+  }
+
+  .images-page .stats {
+    grid-template-columns: repeat(3, minmax(105px, 1fr));
+    overflow-x: auto;
+  }
+
+  .image-command-bar {
+    padding: 8px;
+  }
+
+  .image-filters {
+    flex: 1;
+  }
+
+  .image-filters button {
+    flex: 1;
+  }
+
+  .image-list {
+    overflow: visible;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .image-table {
+    display: none;
+  }
+
+  .image-cards {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .image-card {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    padding: 13px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: rgba(17, 25, 35, 0.94);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.13);
+  }
+
+  .image-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .image-card .image-tags > span:not(.tag) {
+    max-width: 220px;
+  }
+
+  .image-card-info {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    padding: 8px 9px;
+    border-radius: 7px;
+    background: rgba(7, 12, 19, 0.6);
+    color: var(--text-muted);
+    font-size: 11px;
+  }
+}
+</style>

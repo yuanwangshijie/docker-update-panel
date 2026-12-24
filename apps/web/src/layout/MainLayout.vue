@@ -111,16 +111,13 @@ function logout() {
 .layout {
   display: flex;
   height: 100vh;
-  background:
-    radial-gradient(1000px circle at 20% -10%, rgba(79, 140, 255, 0.1), transparent 55%),
-    radial-gradient(800px circle at 110% 110%, rgba(122, 92, 255, 0.08), transparent 55%),
-    var(--bg);
+  background: var(--bg);
 }
 
 .sider {
-  width: 228px;
+  width: 216px;
   flex-shrink: 0;
-  background: var(--bg-elev);
+  background: rgba(12, 18, 27, 0.96);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -131,31 +128,31 @@ function logout() {
   display: flex;
   align-items: center;
   gap: 11px;
-  padding: 20px 18px 16px;
+  padding: 18px 16px 15px;
 }
 
 .brand-logo {
   width: 36px;
   height: 36px;
   border-radius: 10px;
-  background: linear-gradient(135deg, #4f8cff, #7a5cff);
+  background: linear-gradient(135deg, #4285f4, #3f68dc);
   display: flex;
   align-items: center;
   justify-content: center;
   color: #fff;
   flex-shrink: 0;
-  box-shadow: 0 6px 16px rgba(79, 140, 255, 0.32);
+  box-shadow: 0 6px 16px rgba(79, 140, 255, 0.24);
 }
 
 .brand-name {
   font-size: 14px;
   font-weight: 600;
-  color: #f3f4f6;
+  color: var(--text);
 }
 
 .brand-sub {
   font-size: 11px;
-  color: #6b7280;
+  color: var(--text-muted);
   margin-top: 2px;
 }
 
@@ -181,14 +178,14 @@ function logout() {
 }
 
 .nav-item:hover {
-  background: rgba(255, 255, 255, 0.045);
+  background: rgba(132, 160, 196, 0.07);
   color: var(--text);
 }
 
 .nav-item.active {
-  background: linear-gradient(135deg, rgba(79, 140, 255, 0.2), rgba(122, 92, 255, 0.12));
-  color: #9cbcff;
-  box-shadow: inset 0 0 0 1px rgba(79, 140, 255, 0.22);
+  background: rgba(79, 140, 255, 0.12);
+  color: #a9c5ff;
+  box-shadow: inset 3px 0 0 var(--primary), inset 0 0 0 1px rgba(79, 140, 255, 0.12);
 }
 
 .sider-footer {
@@ -210,14 +207,14 @@ function logout() {
 .topbar {
   height: 60px;
   flex-shrink: 0;
-  padding: 0 30px;
+  padding: 0 28px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   border-bottom: 1px solid var(--border);
-  background: rgba(14, 14, 19, 0.72);
-  backdrop-filter: blur(10px);
+  background: rgba(10, 15, 22, 0.78);
+  backdrop-filter: blur(14px);
 }
 
 .topbar-left {
@@ -242,7 +239,7 @@ function logout() {
 }
 
 .menu-btn:hover {
-  background: #2a2a36;
+  background: var(--panel-3);
 }
 
 .topbar-title {
@@ -262,8 +259,8 @@ function logout() {
   white-space: nowrap;
   padding: 4px 10px;
   border-radius: 999px;
-  background: rgba(34, 197, 94, 0.1);
-  border: 1px solid rgba(34, 197, 94, 0.22);
+  background: rgba(53, 201, 150, 0.08);
+  border: 1px solid rgba(53, 201, 150, 0.2);
 }
 
 .dot {

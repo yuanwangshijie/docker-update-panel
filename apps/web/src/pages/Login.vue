@@ -68,18 +68,17 @@ async function submit() {
   align-items: center;
   justify-content: center;
   background:
-    radial-gradient(600px circle at 15% 20%, rgba(79, 140, 255, 0.16), transparent 60%),
-    radial-gradient(500px circle at 85% 80%, rgba(122, 92, 255, 0.14), transparent 60%),
-    #0e0e13;
+    radial-gradient(650px circle at 15% 15%, rgba(79, 140, 255, 0.12), transparent 60%),
+    #0a0f16;
 }
 .login-card {
   width: 100%;
   max-width: 380px;
   padding: 36px 32px 32px;
   border-radius: 16px;
-  background: linear-gradient(170deg, rgba(255, 255, 255, 0.04), transparent 45%), #17171f;
+  background: rgba(17, 26, 37, 0.96);
   border: 1px solid var(--border-light);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.48);
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -88,7 +87,7 @@ async function submit() {
   width: 48px;
   height: 48px;
   border-radius: 14px;
-  background: linear-gradient(135deg, #4f8cff, #7a5cff);
+  background: linear-gradient(135deg, #4285f4, #3f68dc);
   display: flex;
   align-items: center;
   justify-content: center;
