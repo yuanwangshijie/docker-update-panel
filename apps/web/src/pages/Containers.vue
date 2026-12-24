@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { CSSProperties } from 'vue'
-import type { BatchInfo, ContainerInfo, TaskInfo, UpdateCheckMap } from '@docker-update-panel/shared'
+import { useRoute } from 'vue-router'
+import type { BatchInfo, ContainerDetail, ContainerInfo, TaskInfo, UpdateCheckMap } from '@docker-update-panel/shared'
 import { api } from '../api'
 import { formatTime } from '../utils/format'
 import Modal from '../components/Modal.vue'
 import { toast } from '../composables/toast'
 import { confirmDialog } from '../composables/confirm'
 
+const route = useRoute()
 const list = ref<ContainerInfo[]>([])
 const loading = ref(false)
 const checking = ref(false)
@@ -15,12 +17,16 @@ const keyword = ref('')
 const checkMap = ref<UpdateCheckMap>({})
 const filter = ref<'all' | 'running' | 'stopped' | 'updatable'>('all')
 const lastChecked = ref<number | null>(null)
+const selectedIds = ref<string[]>([])
 
 const isLocal = (row: ContainerInfo) => row.localImage || checkMap.value[row.id] === 'local'
 const canUpdate = (row: ContainerInfo) => !isLocal(row) && checkMap.value[row.id] === 'updatable'
 const updatableCount = computed(() => list.value.filter(canUpdate).length)
 const runningCount = computed(() => list.value.filter((c) => c.state === 'running').length)
 const stoppedCount = computed(() => list.value.length - runningCount.value)
+const filterLabel = computed(
+  () => ({ all: '全部容器', running: '运行中', stopped: '已停止', updatable: '可更新' })[filter.value],
+)
 const lastCheckedLabel = computed(() =>
   lastChecked.value
     ? `上次检测 ${new Date(lastChecked.value).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`
@@ -56,11 +62,49 @@ const filtered = computed(() => {
   })
 })
 
+const selectableRows = computed(() => filtered.value.filter((row) => canUpdate(row) && !row.updating))
+const selectedCount = computed(() => selectedIds.value.length)
+const allFilteredSelected = computed(
+  () => selectableRows.value.length > 0 && selectableRows.value.every((row) => selectedIds.value.includes(row.id)),
+)
+
+function toggleSelect(id: string) {
+  selectedIds.value = selectedIds.value.includes(id)
+    ? selectedIds.value.filter((value) => value !== id)
+    : [...selectedIds.value, id]
+}
+
+function toggleSelectAll() {
+  if (allFilteredSelected.value) {
+    const visible = new Set(selectableRows.value.map((row) => row.id))
+    selectedIds.value = selectedIds.value.filter((id) => !visible.has(id))
+    return
+  }
+  selectedIds.value = [...new Set([...selectedIds.value, ...selectableRows.value.map((row) => row.id)])]
+}
+
+function clearSelection() {
+  selectedIds.value = []
+}
+
+watch(
+  () => route.query.filter,
+  (value) => {
+    if (value === 'updatable') filter.value = 'updatable'
+  },
+  { immediate: true },
+)
+
 async function checkUpdates(notify = false) {
   checking.value = true
   let succeeded = false
   try {
     checkMap.value = await api.get<UpdateCheckMap>('/api/containers/check')
+    window.dispatchEvent(
+      new CustomEvent('container-updates-count', {
+        detail: Object.values(checkMap.value).filter((value) => value === 'updatable').length,
+      }),
+    )
     succeeded = true
   } catch {
     checkMap.value = {}
@@ -79,6 +123,8 @@ async function load(silent = false) {
   if (!silent) loading.value = true
   try {
     list.value = await api.get<ContainerInfo[]>('/api/containers')
+    const available = new Set(list.value.map((container) => container.id))
+    selectedIds.value = selectedIds.value.filter((id) => available.has(id))
   } catch (err) {
     loaded = false
     if (!silent) toast.error(err instanceof Error ? err.message : '加载失败')
@@ -153,7 +199,9 @@ function pollBatch(batchId: string) {
 }
 
 async function batchUpdate() {
-  const ids = list.value.filter((c) => checkMap.value[c.id] === 'updatable' && !c.updating).map((c) => c.id)
+  const ids = list.value
+    .filter((container) => selectedIds.value.includes(container.id) && !container.updating)
+    .map((container) => container.id)
   if (!ids.length || batchStarting.value) return
   batchStarting.value = true
   try {
@@ -184,6 +232,7 @@ async function batchUpdate() {
     if (res.alreadyBusy > 0) toast.info(`${res.alreadyBusy} 个容器正在执行其他操作，已跳过`)
     if (res.batchId) pollBatch(res.batchId)
     else startBatchWatch()
+    clearSelection()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '批量更新失败')
   } finally {
@@ -212,7 +261,9 @@ function closeActionMenu() {
 }
 
 function handleKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') closeActionMenu()
+  if (event.key !== 'Escape') return
+  closeActionMenu()
+  closeDetail()
 }
 
 function menuRestart() {
@@ -233,11 +284,46 @@ function menuRemove() {
   if (row) void remove(row)
 }
 
+const detailVisible = ref(false)
+const detailLoading = ref(false)
+const detailTarget = ref<ContainerInfo | null>(null)
+const detail = ref<ContainerDetail | null>(null)
+
+async function loadDetail(row: ContainerInfo) {
+  detailLoading.value = true
+  try {
+    detail.value = await api.get<ContainerDetail>(`/api/container/${encodeURIComponent(row.id)}`)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '加载容器详情失败')
+  } finally {
+    detailLoading.value = false
+  }
+}
+
+function openDetail(row: ContainerInfo) {
+  detailTarget.value = row
+  detail.value = null
+  detailVisible.value = true
+  void loadDetail(row)
+}
+
+function closeDetail() {
+  detailVisible.value = false
+}
+
+function updateFromDetail() {
+  const row = detailTarget.value
+  if (!row) return
+  detailVisible.value = false
+  openUpdate(row)
+}
+
 async function doAction(row: ContainerInfo, action: 'start' | 'stop' | 'restart') {
   try {
     await api.post(`/api/container/${row.id}/${action}`)
     toast.success(action === 'start' ? '已启动' : action === 'stop' ? '已停止' : '已重启')
     await load()
+    if (detailVisible.value && detailTarget.value?.id === row.id) await loadDetail(row)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '操作失败')
   }
@@ -248,6 +334,7 @@ async function remove(row: ContainerInfo) {
   try {
     await api.del(`/api/container/${row.id}`)
     toast.success('容器已删除')
+    if (detailTarget.value?.id === row.id) closeDetail()
     await load()
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '删除失败')
@@ -261,6 +348,7 @@ const newName = ref('')
 const renameLoading = ref(false)
 
 function openRename(row: ContainerInfo) {
+  closeDetail()
   renameTarget.value = row
   newName.value = row.name
   renameVisible.value = true
@@ -425,21 +513,36 @@ onUnmounted(() => {
 
 <template>
   <div class="page container-page">
-    <div class="stats">
-      <button class="stat" :class="{ active: filter === 'all' }" @click="filter = 'all'">
-        <span class="stat-label">容器总数</span>
-        <span class="stat-value">{{ list.length }}</span>
-        <span class="stat-hint">查看全部容器</span>
+    <div class="content-heading">
+      <div class="heading-copy">
+        <span class="eyebrow">Docker Engine</span>
+        <h1>容器 <span class="heading-count">{{ list.length }}</span></h1>
+        <p>查看运行状态、检查镜像更新并控制容器生命周期。</p>
+      </div>
+      <div class="heading-actions">
+        <button class="btn btn-sm" :disabled="checking || loading" @click="checkUpdates(true)">
+          <span v-if="checking" class="spinner" />
+          {{ checking ? '检测中' : '检测更新' }}
+        </button>
+        <button class="btn btn-sm" :disabled="loading" @click="load()">
+          <span v-if="loading" class="spinner" />
+          刷新
+        </button>
+      </div>
+    </div>
+
+    <div class="summary-strip" aria-label="容器统计">
+      <button :class="{ active: filter === 'all' }" @click="filter = 'all'">
+        <span>全部</span><strong>{{ list.length }}</strong>
       </button>
-      <button class="stat" :class="{ active: filter === 'running' }" @click="filter = 'running'">
-        <span class="stat-label">运行中</span>
-        <span class="stat-value stat-success">{{ runningCount }}</span>
-        <span class="stat-hint">{{ stoppedCount }} 个当前未运行</span>
+      <button :class="{ active: filter === 'running' }" @click="filter = 'running'">
+        <span><i class="summary-dot success" />运行中</span><strong>{{ runningCount }}</strong>
       </button>
-      <button class="stat" :class="{ active: filter === 'updatable' }" @click="filter = 'updatable'">
-        <span class="stat-label">可更新</span>
-        <span class="stat-value stat-primary">{{ updatableCount }}</span>
-        <span class="stat-hint">{{ lastCheckedLabel }}</span>
+      <button :class="{ active: filter === 'stopped' }" @click="filter = 'stopped'">
+        <span><i class="summary-dot muted" />已停止</span><strong>{{ stoppedCount }}</strong>
+      </button>
+      <button :class="{ active: filter === 'updatable', alert: updatableCount > 0 }" @click="filter = 'updatable'">
+        <span><i class="summary-dot primary" />可更新</span><strong>{{ updatableCount }}</strong>
       </button>
     </div>
 
@@ -452,33 +555,26 @@ onUnmounted(() => {
           </svg>
           <input v-model="keyword" class="search-input" placeholder="搜索容器名称或镜像" />
         </label>
-        <div class="segmented" aria-label="容器筛选">
-          <button :class="{ active: filter === 'all' }" @click="filter = 'all'">全部 <span>{{ list.length }}</span></button>
-          <button :class="{ active: filter === 'running' }" @click="filter = 'running'">运行 <span>{{ runningCount }}</span></button>
-          <button :class="{ active: filter === 'stopped' }" @click="filter = 'stopped'">已停止 <span>{{ stoppedCount }}</span></button>
-          <button :class="{ active: filter === 'updatable' }" @click="filter = 'updatable'">可更新 <span>{{ updatableCount }}</span></button>
-        </div>
+        <span class="active-filter">当前：<strong>{{ filterLabel }}</strong></span>
       </div>
-      <div class="command-actions">
-        <button class="btn btn-sm" :disabled="checking || loading" @click="checkUpdates(true)">
-          <span v-if="checking" class="spinner" />
-          {{ checking ? '检测中' : '检测更新' }}
-        </button>
-        <button class="btn btn-sm" :disabled="loading" @click="load()">
-          <span v-if="loading" class="spinner" />
-          刷新
-        </button>
-        <button class="btn btn-sm btn-primary" :disabled="updatableCount === 0 || batchStarting" @click="batchUpdate">
+      <span class="check-meta">{{ lastCheckedLabel }}</span>
+    </div>
+
+    <div v-if="selectedCount > 0" class="selection-bar">
+      <span>已选择 <strong>{{ selectedCount }}</strong> 个可更新容器</span>
+      <div>
+        <button class="btn btn-sm btn-ghost" @click="clearSelection">清除选择</button>
+        <button class="btn btn-sm btn-primary" :disabled="batchStarting" @click="batchUpdate">
           <span v-if="batchStarting" class="spinner" />
-          批量更新 <span v-if="updatableCount">({{ updatableCount }})</span>
+          批量更新
         </button>
       </div>
     </div>
 
     <div class="table-wrap container-list">
       <div v-if="loading && list.length === 0" class="skeleton-list" aria-label="正在加载容器">
-        <div v-for="n in 4" :key="n" class="skeleton-row">
-          <span class="skeleton skeleton-avatar" />
+        <div v-for="n in 5" :key="n" class="skeleton-row">
+          <span class="skeleton skeleton-check" />
           <span class="skeleton skeleton-main" />
           <span class="skeleton skeleton-medium" />
           <span class="skeleton skeleton-short" />
@@ -497,9 +593,20 @@ onUnmounted(() => {
       </div>
       <template v-else>
         <div class="table-scroll desktop-table">
-          <table class="table table-containers">
+          <table class="table container-table">
             <thead>
               <tr>
+                <th class="check-column">
+                  <input
+                    type="checkbox"
+                    class="row-checkbox"
+                    :checked="allFilteredSelected"
+                    :indeterminate.prop="selectedCount > 0 && !allFilteredSelected"
+                    :disabled="selectableRows.length === 0"
+                    aria-label="选择当前列表中所有可更新容器"
+                    @change="toggleSelectAll"
+                  />
+                </th>
                 <th>容器</th>
                 <th>镜像</th>
                 <th>运行状态</th>
@@ -508,28 +615,39 @@ onUnmounted(() => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in filtered" :key="row.id" :class="{ 'row-updating': row.updating }">
+              <tr v-for="row in filtered" :key="row.id" :class="{ 'row-updating': row.updating, selected: selectedIds.includes(row.id) }">
+                <td class="check-column">
+                  <input
+                    type="checkbox"
+                    class="row-checkbox"
+                    :checked="selectedIds.includes(row.id)"
+                    :disabled="!canUpdate(row) || row.updating"
+                    :title="canUpdate(row) ? '选择用于批量更新' : '只有可更新容器可以批量选择'"
+                    :aria-label="`选择 ${row.name}`"
+                    @change="toggleSelect(row.id)"
+                  />
+                </td>
                 <td>
-                  <div class="container-identity">
+                  <button class="container-link" type="button" @click="openDetail(row)">
                     <span class="identity-mark" :class="stateType[row.state] ?? 'default'" />
-                    <div class="identity-text">
-                      <div class="cell-main" :title="row.name">{{ row.name }}</div>
-                      <div class="cell-sub mono" :title="row.id">{{ row.id.slice(0, 12) }} · 创建于 {{ formatTime(row.created) }}</div>
-                    </div>
-                  </div>
+                    <span class="identity-text">
+                      <span class="cell-main" :title="row.name">{{ row.name }}</span>
+                      <span class="cell-sub mono">{{ row.id.slice(0, 12) }}</span>
+                    </span>
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+                  </button>
                 </td>
                 <td>
                   <span class="image-ref mono" :title="row.image">{{ row.image }}</span>
                 </td>
                 <td>
                   <span class="runtime-state" :class="stateType[row.state] ?? 'default'" :title="row.status">
-                    <i />
-                    {{ stateLabel(row.state) }}
+                    <i />{{ stateLabel(row.state) }}
                   </span>
                 </td>
                 <td>
                   <span v-if="row.updating" class="tag tag-info update-tag"><span class="mini-spinner" />更新中</span>
-                  <span v-else-if="isLocal(row)" class="tag tag-default" title="本地构建镜像没有远端仓库，可在更新时手动填写镜像">本地镜像</span>
+                  <span v-else-if="isLocal(row)" class="tag tag-default" title="本地构建镜像可在更新时手动填写镜像">本地镜像</span>
                   <span v-else-if="!checking && checkMap[row.id] === 'unknown'" class="tag tag-default">无法检测</span>
                   <span v-else-if="checkMap[row.id] === 'updatable'" class="tag tag-success">可更新</span>
                   <span v-else-if="checkMap[row.id] === 'latest'" class="tag tag-default">已是最新</span>
@@ -541,7 +659,7 @@ onUnmounted(() => {
                       class="btn btn-sm"
                       :class="canUpdate(row) ? 'btn-soft-primary' : 'btn-ghost'"
                       :disabled="row.updating"
-                      @click="openUpdate(row)"
+                      @click.stop="openUpdate(row)"
                     >
                       更新
                     </button>
@@ -549,11 +667,11 @@ onUnmounted(() => {
                       class="btn btn-sm"
                       :class="row.state === 'running' ? 'btn-ghost' : 'btn-soft-success'"
                       :disabled="row.updating"
-                      @click="doAction(row, row.state === 'running' ? 'stop' : 'start')"
+                      @click.stop="doAction(row, row.state === 'running' ? 'stop' : 'start')"
                     >
                       {{ row.state === 'running' ? '停止' : '启动' }}
                     </button>
-                    <button class="btn btn-sm btn-ghost more-button" :disabled="row.updating" @click="openActionMenu(row, $event)">
+                    <button class="btn btn-sm btn-ghost more-button" :disabled="row.updating" @click.stop="openActionMenu(row, $event)">
                       更多
                     </button>
                   </div>
@@ -564,27 +682,38 @@ onUnmounted(() => {
         </div>
 
         <div class="mobile-cards">
-          <article v-for="row in filtered" :key="row.id" class="container-card" :class="{ updating: row.updating }">
+          <article
+            v-for="row in filtered"
+            :key="row.id"
+            class="container-card"
+            :class="{ updating: row.updating, selected: selectedIds.includes(row.id) }"
+          >
             <div class="card-head">
-              <div class="container-identity">
+              <button class="container-link" type="button" @click="openDetail(row)">
                 <span class="identity-mark" :class="stateType[row.state] ?? 'default'" />
-                <div class="identity-text">
-                  <div class="cell-main">{{ row.name }}</div>
-                  <div class="cell-sub mono">{{ row.id.slice(0, 12) }}</div>
-                </div>
-              </div>
-              <span class="runtime-state" :class="stateType[row.state] ?? 'default'">
-                <i />{{ stateLabel(row.state) }}
-              </span>
+                <span class="identity-text">
+                  <span class="cell-main">{{ row.name }}</span>
+                  <span class="cell-sub mono">{{ row.id.slice(0, 12) }}</span>
+                </span>
+              </button>
+              <label class="card-select" title="选择用于批量更新">
+                <input
+                  type="checkbox"
+                  class="row-checkbox"
+                  :checked="selectedIds.includes(row.id)"
+                  :disabled="!canUpdate(row) || row.updating"
+                  @change="toggleSelect(row.id)"
+                />
+              </label>
             </div>
             <div class="card-image mono" :title="row.image">{{ row.image }}</div>
             <div class="card-meta">
+              <span class="runtime-state" :class="stateType[row.state] ?? 'default'"><i />{{ stateLabel(row.state) }}</span>
               <span v-if="row.updating" class="tag tag-info update-tag"><span class="mini-spinner" />更新中</span>
               <span v-else-if="checkMap[row.id] === 'updatable'" class="tag tag-success">可更新</span>
               <span v-else-if="checkMap[row.id] === 'latest'" class="tag tag-default">已是最新</span>
               <span v-else-if="isLocal(row)" class="tag tag-default">本地镜像</span>
               <span v-else class="tag tag-default">等待检测</span>
-              <span class="card-time">{{ formatTime(row.created) }}</span>
             </div>
             <div class="card-actions">
               <button class="btn btn-sm" :class="canUpdate(row) ? 'btn-soft-primary' : 'btn-ghost'" :disabled="row.updating" @click="openUpdate(row)">更新</button>
@@ -604,24 +733,105 @@ onUnmounted(() => {
     </div>
 
     <Teleport to="body">
+      <div v-if="detailVisible && detailTarget" class="drawer-layer" @click.self="closeDetail">
+        <aside class="container-drawer" aria-label="容器详情">
+          <header class="drawer-header">
+            <div class="drawer-title">
+              <span class="drawer-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                  <path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z" />
+                  <path d="M3 7l9 5 9-5M12 12v10" />
+                </svg>
+              </span>
+              <div>
+                <span class="eyebrow">容器详情</span>
+                <h2>{{ detailTarget.name }}</h2>
+              </div>
+            </div>
+            <button class="drawer-close" type="button" aria-label="关闭详情" @click="closeDetail">×</button>
+          </header>
+
+          <div class="drawer-body">
+            <div v-if="detailLoading" class="drawer-loading">
+              <span class="skeleton drawer-skeleton wide" />
+              <span class="skeleton drawer-skeleton" />
+              <span class="skeleton drawer-skeleton short" />
+            </div>
+            <template v-else-if="detail">
+              <section class="detail-hero">
+                <div>
+                  <span class="runtime-state" :class="stateType[detail.state] ?? 'default'">
+                    <i />{{ stateLabel(detail.state) }}
+                  </span>
+                  <p>创建于 {{ formatTime(detail.created) }} · 已重启 {{ detail.restartCount }} 次</p>
+                </div>
+                <span v-if="checkMap[detail.id] === 'updatable'" class="tag tag-success">发现新版本</span>
+                <span v-else-if="isLocal(detail)" class="tag tag-default">本地镜像</span>
+                <span v-else class="tag tag-default">镜像已是最新</span>
+              </section>
+
+              <section class="detail-section">
+                <h3>基本信息</h3>
+                <dl class="detail-list">
+                  <div><dt>镜像</dt><dd class="mono">{{ detail.image }}</dd></div>
+                  <div><dt>容器 ID</dt><dd class="mono">{{ detail.id.slice(0, 20) }}</dd></div>
+                  <div><dt>启动时间</dt><dd>{{ detail.startedAt ? new Date(detail.startedAt).toLocaleString('zh-CN') : '—' }}</dd></div>
+                  <div><dt>启动命令</dt><dd class="mono">{{ detail.command.join(' ') || '—' }}</dd></div>
+                </dl>
+              </section>
+
+              <section class="detail-section">
+                <h3>端口映射</h3>
+                <div v-if="detail.ports.length" class="detail-chips">
+                  <span v-for="port in detail.ports" :key="`${port.hostIp ?? ''}:${port.hostPort ?? ''}:${port.containerPort}/${port.protocol}`" class="detail-chip mono">
+                    {{ port.hostPort ? `${port.hostIp || '0.0.0.0'}:${port.hostPort} → ` : '' }}{{ port.containerPort }}/{{ port.protocol }}
+                  </span>
+                </div>
+                <p v-else class="detail-empty">未配置端口映射</p>
+              </section>
+
+              <section class="detail-section">
+                <h3>挂载与网络</h3>
+                <div class="detail-chips">
+                  <span v-for="network in detail.networks" :key="network" class="detail-chip">网络 · {{ network }}</span>
+                </div>
+                <div v-if="detail.mounts.length" class="mount-list">
+                  <div v-for="mount in detail.mounts" :key="`${mount.source}:${mount.destination}`" class="mount-row">
+                    <span class="mono">{{ mount.source }}</span>
+                    <span>→</span>
+                    <span class="mono">{{ mount.destination }}</span>
+                    <small>{{ mount.readOnly ? '只读' : '读写' }}</small>
+                  </div>
+                </div>
+                <p v-else class="detail-empty">未配置数据卷或目录挂载</p>
+              </section>
+            </template>
+            <div v-else class="drawer-empty">暂时无法读取容器详情</div>
+          </div>
+
+          <footer class="drawer-footer">
+            <button class="btn btn-soft-primary" :disabled="detailTarget.updating" @click="updateFromDetail">更新容器</button>
+            <button class="btn" :disabled="detailTarget.updating" @click="doAction(detailTarget, detailTarget.state === 'running' ? 'stop' : 'start')">
+              {{ detailTarget.state === 'running' ? '停止' : '启动' }}
+            </button>
+            <button class="btn btn-ghost" :disabled="detailTarget.updating" @click="doAction(detailTarget, 'restart')">重启</button>
+            <button class="btn btn-ghost" :disabled="detailTarget.updating" @click="openRename(detailTarget)">重命名</button>
+            <button class="btn btn-ghost-danger" :disabled="detailTarget.updating" @click="remove(detailTarget)">删除</button>
+          </footer>
+        </aside>
+      </div>
+    </Teleport>
+
+    <Teleport to="body">
       <div v-if="actionMenu" class="action-menu-layer" @click.self="closeActionMenu">
         <div class="action-menu" :style="actionMenu.style" role="menu">
           <div class="action-menu-heading">
             <span>{{ actionMenu.row.name }}</span>
             <small class="mono">{{ actionMenu.row.id.slice(0, 12) }}</small>
           </div>
-          <button role="menuitem" @click="menuRestart">
-            <span>重启容器</span>
-            <small>保持现有配置重新启动</small>
-          </button>
-          <button role="menuitem" @click="menuRename">
-            <span>重命名</span>
-            <small>修改容器名称</small>
-          </button>
-          <button class="danger" role="menuitem" @click="menuRemove">
-            <span>删除容器</span>
-            <small>此操作不可恢复</small>
-          </button>
+          <button role="menuitem" @click="menuRestart"><span>重启容器</span><small>保持现有配置重新启动</small></button>
+          <button role="menuitem" @click="menuRename"><span>重命名</span><small>修改容器名称</small></button>
+          <button class="danger" role="menuitem" @click="menuRemove"><span>删除容器</span><small>此操作不可恢复</small></button>
         </div>
       </div>
     </Teleport>
@@ -641,7 +851,6 @@ onUnmounted(() => {
             <small>保留端口、挂载和环境变量</small>
           </div>
         </div>
-
         <div class="form-field">
           <label for="target-image">目标镜像与标签</label>
           <input
@@ -653,7 +862,6 @@ onUnmounted(() => {
           />
           <small>留空时使用容器当前的镜像名称。</small>
         </div>
-
         <div v-if="task" class="task-panel">
           <div class="task-head">
             <div>
@@ -664,47 +872,28 @@ onUnmounted(() => {
               <strong v-else-if="task.status === 'success'">更新完成</strong>
               <strong v-else>更新失败</strong>
             </div>
-            <span
-              class="tag"
-              :class="restarting ? 'tag-warning' : task.status === 'running' ? 'tag-info' : task.status === 'success' ? (task.skipped ? 'tag-info' : 'tag-success') : 'tag-error'"
-            >
+            <span class="tag" :class="restarting ? 'tag-warning' : task.status === 'running' ? 'tag-info' : task.status === 'success' ? (task.skipped ? 'tag-info' : 'tag-success') : 'tag-error'">
               {{ restarting ? '重启中' : task.status === 'running' ? '进行中' : task.status === 'success' ? (task.skipped ? '无需更新' : '成功') : '失败' }}
             </span>
           </div>
-
           <div v-if="!task.skipped" class="update-steps">
             <div v-for="(step, index) in updateSteps" :key="step.label" class="update-step" :class="step.state">
-              <span class="step-index">
-                <span v-if="step.state === 'done'">✓</span>
-                <span v-else-if="step.state === 'error'">!</span>
-                <span v-else>{{ index + 1 }}</span>
-              </span>
+              <span class="step-index"><span v-if="step.state === 'done'">✓</span><span v-else-if="step.state === 'error'">!</span><span v-else>{{ index + 1 }}</span></span>
               <span>{{ step.label }}</span>
             </div>
           </div>
           <div v-else class="task-message success">当前镜像已经是最新版本，无需重建容器。</div>
           <div v-if="restarting" class="task-message warning">辅助容器正在接管更新，请稍后手动刷新页面。</div>
           <div v-else-if="task.status === 'error'" class="task-message error">{{ task.error ?? '更新失败' }}</div>
-
-          <button class="log-toggle" @click="logsExpanded = !logsExpanded">
-            <span>{{ logsExpanded ? '收起详细日志' : '查看详细日志' }}</span>
-            <small>{{ task.logs.length }} 条</small>
-          </button>
+          <button class="log-toggle" @click="logsExpanded = !logsExpanded"><span>{{ logsExpanded ? '收起详细日志' : '查看详细日志' }}</span><small>{{ task.logs.length }} 条</small></button>
           <div v-show="logsExpanded" ref="logBox" class="log-box">{{ task.logs.join('\n') || '等待日志...' }}</div>
         </div>
-        <div v-else class="update-note">
-          拉取镜像后会对比镜像 ID；没有变化时不会重建容器。更新失败会自动恢复旧容器。
-        </div>
+        <div v-else class="update-note">拉取镜像后会对比镜像 ID；没有变化时不会重建容器。更新失败会自动恢复旧容器。</div>
       </div>
       <template #footer>
         <button class="btn" @click="updateVisible = false">关闭</button>
-        <button
-          class="btn btn-primary"
-          :disabled="updateStarting || task?.status === 'running' || restarting"
-          @click="startUpdate"
-        >
-          <span v-if="updateStarting" class="spinner" />
-          {{ task?.status === 'error' ? '重试更新' : '开始更新' }}
+        <button class="btn btn-primary" :disabled="updateStarting || task?.status === 'running' || restarting" @click="startUpdate">
+          <span v-if="updateStarting" class="spinner" />{{ task?.status === 'error' ? '重试更新' : '开始更新' }}
         </button>
       </template>
     </Modal>
@@ -717,10 +906,7 @@ onUnmounted(() => {
       </div>
       <template #footer>
         <button class="btn" @click="renameVisible = false">取消</button>
-        <button class="btn btn-primary" :disabled="renameLoading" @click="submitRename">
-          <span v-if="renameLoading" class="spinner" />
-          确定重命名
-        </button>
+        <button class="btn btn-primary" :disabled="renameLoading" @click="submitRename"><span v-if="renameLoading" class="spinner" />确定重命名</button>
       </template>
     </Modal>
   </div>
@@ -1471,5 +1657,605 @@ onUnmounted(() => {
     width: auto;
     border-radius: 16px;
   }
+}
+
+.content-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  margin: 2px 0 18px;
+}
+
+.heading-copy {
+  min-width: 0;
+}
+
+.eyebrow {
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.heading-copy h1 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 4px 0 4px;
+  color: var(--text);
+  font-size: 26px;
+  line-height: 1.2;
+  letter-spacing: -0.6px;
+}
+
+.heading-count {
+  display: inline-grid;
+  min-width: 28px;
+  height: 24px;
+  padding: 0 8px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-soft);
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.heading-copy p {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.heading-actions {
+  display: flex;
+  gap: 7px;
+}
+
+.summary-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.summary-strip button {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-panel);
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, transform 0.15s;
+}
+
+.summary-strip button:hover {
+  border-color: var(--border-light);
+  transform: translateY(-1px);
+}
+
+.summary-strip button.active {
+  border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+  background: var(--primary-soft);
+  color: var(--text);
+}
+
+.summary-strip button.alert:not(.active) {
+  border-color: color-mix(in srgb, var(--success) 28%, var(--border));
+}
+
+.summary-strip button > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary-strip strong {
+  color: var(--text);
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.summary-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.summary-dot.success {
+  background: var(--success);
+}
+
+.summary-dot.primary {
+  background: var(--primary);
+}
+
+.container-page .command-bar {
+  min-height: 48px;
+  padding: 7px 9px;
+}
+
+.active-filter,
+.check-meta {
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.active-filter strong {
+  color: var(--text-dim);
+  font-weight: 550;
+}
+
+.selection-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  padding: 8px 10px 8px 13px;
+  border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--border));
+  border-radius: 10px;
+  background: var(--primary-soft);
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.selection-bar strong {
+  color: var(--text-accent);
+}
+
+.selection-bar > div {
+  display: flex;
+  gap: 6px;
+}
+
+.container-table {
+  min-width: 920px;
+}
+
+.check-column {
+  width: 38px;
+  padding-right: 4px !important;
+  text-align: center !important;
+}
+
+.row-checkbox {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.row-checkbox:disabled {
+  cursor: not-allowed;
+  opacity: 0.35;
+}
+
+.container-table tbody tr.selected td {
+  background: color-mix(in srgb, var(--primary) 5%, transparent);
+}
+
+.container-link {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.container-link:hover .cell-main {
+  color: var(--text-accent);
+}
+
+.container-link > svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  fill: none;
+  stroke: var(--text-muted);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.15s, stroke 0.15s;
+}
+
+.container-link:hover > svg {
+  stroke: var(--text-accent);
+  transform: translateX(2px);
+}
+
+.identity-text {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.container-link .identity-text {
+  align-items: flex-start;
+}
+
+.skeleton-check {
+  width: 15px;
+  height: 15px;
+}
+
+.mobile-cards .container-link {
+  flex: 1;
+}
+
+.card-select {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: 7px;
+}
+
+.card-meta {
+  flex-wrap: wrap;
+}
+
+.container-card.selected {
+  border-color: color-mix(in srgb, var(--primary) 38%, var(--border));
+  background: color-mix(in srgb, var(--primary) 5%, var(--surface-card));
+}
+
+.drawer-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  justify-content: flex-end;
+  background: var(--overlay);
+  backdrop-filter: blur(3px);
+  animation: drawer-fade 0.18s ease;
+}
+
+.container-drawer {
+  display: flex;
+  width: min(490px, 96vw);
+  height: 100%;
+  flex-direction: column;
+  border-left: 1px solid var(--border-light);
+  background: var(--modal-bg);
+  box-shadow: -24px 0 64px color-mix(in srgb, var(--overlay) 65%, transparent);
+  animation: drawer-slide 0.22s ease;
+}
+
+.drawer-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 20px 20px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.drawer-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 11px;
+}
+
+.drawer-icon {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--primary-soft);
+  color: var(--text-accent);
+}
+
+.drawer-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.drawer-title > div {
+  min-width: 0;
+}
+
+.drawer-title h2 {
+  overflow: hidden;
+  margin: 2px 0 0;
+  color: var(--text);
+  font-size: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawer-close {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 22px;
+  cursor: pointer;
+}
+
+.drawer-close:hover {
+  background: var(--surface-control-hover);
+  color: var(--text);
+}
+
+.drawer-body {
+  flex: 1;
+  padding: 18px 20px 24px;
+  overflow: auto;
+}
+
+.drawer-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.drawer-skeleton {
+  width: 72%;
+  height: 14px;
+}
+
+.drawer-skeleton.wide {
+  width: 100%;
+  height: 68px;
+  border-radius: 11px;
+}
+
+.drawer-skeleton.short {
+  width: 42%;
+}
+
+.detail-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface-soft);
+}
+
+.detail-hero p {
+  margin: 5px 0 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.detail-section {
+  margin-top: 20px;
+}
+
+.detail-section h3 {
+  margin: 0 0 9px;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.detail-list {
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-soft);
+}
+
+.detail-list > div {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr);
+  gap: 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.detail-list > div:last-child {
+  border-bottom: 0;
+}
+
+.detail-list dt {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.detail-list dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.detail-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.detail-chip {
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-soft);
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.detail-empty {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.mount-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.mount-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-soft);
+  color: var(--text-dim);
+  font-size: 10px;
+}
+
+.mount-row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mount-row small {
+  color: var(--text-muted);
+}
+
+.drawer-empty {
+  padding: 40px 0;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.drawer-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 13px 20px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-soft);
+}
+
+.drawer-footer .btn:first-child {
+  flex: 1;
+  justify-content: center;
+}
+
+@keyframes drawer-fade {
+  from { opacity: 0; }
+}
+
+@keyframes drawer-slide {
+  from { transform: translateX(24px); opacity: 0.6; }
+}
+
+@media (max-width: 720px) {
+  .content-heading {
+    align-items: flex-start;
+    margin-bottom: 14px;
+  }
+
+  .heading-copy h1 {
+    font-size: 22px;
+  }
+
+  .heading-copy p {
+    display: none;
+  }
+
+  .heading-actions .btn {
+    padding-inline: 9px;
+  }
+
+  .summary-strip {
+    grid-template-columns: repeat(4, minmax(90px, 1fr));
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+
+  .summary-strip button {
+    padding: 9px 10px;
+  }
+
+  .container-page .command-bar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .active-filter {
+    display: none;
+  }
+
+  .check-meta {
+    text-align: right;
+  }
+
+  .selection-bar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .selection-bar > div {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .drawer-layer {
+    align-items: flex-end;
+  }
+
+  .container-drawer {
+    width: 100%;
+    height: min(88vh, 760px);
+    border-top: 1px solid var(--border-light);
+    border-left: 0;
+    border-radius: 18px 18px 0 0;
+    animation-name: drawer-rise;
+  }
+
+  .drawer-header,
+  .drawer-body,
+  .drawer-footer {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+
+  .drawer-footer .btn {
+    flex: 1 1 30%;
+    justify-content: center;
+  }
+}
+
+@keyframes drawer-rise {
+  from { transform: translateY(24px); opacity: 0.6; }
 }
 </style>

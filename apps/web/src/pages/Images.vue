@@ -55,41 +55,43 @@ onMounted(load)
 
 <template>
   <div class="page images-page">
-    <div class="stats">
-      <button class="stat" :class="{ active: filter === 'all' }" @click="filter = 'all'">
-        <span class="stat-label">镜像总数</span>
-        <span class="stat-value">{{ list.length }}</span>
-        <span class="stat-hint">查看全部镜像</span>
+    <div class="content-heading">
+      <div class="heading-copy">
+        <span class="eyebrow">Local Images</span>
+        <h1>镜像 <span class="heading-count">{{ list.length }}</span></h1>
+        <p>查看本地镜像占用，并清理不再被容器使用的版本。</p>
+      </div>
+      <div class="heading-actions">
+        <button class="btn btn-sm" :disabled="loading" @click="load">
+          <span v-if="loading" class="spinner" />
+          刷新
+        </button>
+      </div>
+    </div>
+
+    <div class="summary-strip image-summary" aria-label="镜像统计">
+      <button :class="{ active: filter === 'all' }" @click="filter = 'all'">
+        <span><i class="summary-dot muted" />全部镜像</span><strong>{{ list.length }}</strong>
       </button>
-      <button class="stat" :class="{ active: filter === 'used' }" @click="filter = 'used'">
-        <span class="stat-label">使用中</span>
-        <span class="stat-value stat-success">{{ usedCount }}</span>
-        <span class="stat-hint">至少被一个容器引用</span>
+      <button :class="{ active: filter === 'used' }" @click="filter = 'used'">
+        <span><i class="summary-dot success" />使用中</span><strong>{{ usedCount }}</strong>
       </button>
-      <button class="stat" :class="{ active: filter === 'unused' }" @click="filter = 'unused'">
-        <span class="stat-label">未使用</span>
-        <span class="stat-value stat-warning">{{ unusedCount }}</span>
-        <span class="stat-hint">可安全清理</span>
+      <button :class="{ active: filter === 'unused', alert: unusedCount > 0 }" @click="filter = 'unused'">
+        <span><i class="summary-dot primary" />未使用</span><strong>{{ unusedCount }}</strong>
       </button>
     </div>
 
-    <div class="image-command-bar">
-      <label class="image-search">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-          <circle cx="11" cy="11" r="7" />
-          <path d="m20 20-4-4" />
-        </svg>
-        <input v-model="keyword" placeholder="搜索镜像名称或 ID" />
-      </label>
-      <div class="image-filters">
-        <button :class="{ active: filter === 'all' }" @click="filter = 'all'">全部 <span>{{ list.length }}</span></button>
-        <button :class="{ active: filter === 'used' }" @click="filter = 'used'">使用中 <span>{{ usedCount }}</span></button>
-        <button :class="{ active: filter === 'unused' }" @click="filter = 'unused'">未使用 <span>{{ unusedCount }}</span></button>
+    <div class="command-bar image-command-bar">
+      <div class="command-left">
+        <label class="search-box">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-4-4" />
+          </svg>
+          <input v-model="keyword" class="search-input" placeholder="搜索镜像名称或 ID" />
+        </label>
       </div>
-      <button class="btn btn-sm" :disabled="loading" @click="load">
-        <span v-if="loading" class="spinner" />
-        刷新
-      </button>
+      <span class="image-filter-note">当前：{{ filter === 'all' ? '全部镜像' : filter === 'used' ? '使用中' : '未使用' }}</span>
     </div>
 
     <div class="table-wrap image-list">
@@ -184,11 +186,18 @@ onMounted(load)
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 48px;
   margin-bottom: 12px;
-  padding: 10px;
+  padding: 7px 9px;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--surface-command);
+}
+
+.image-filter-note {
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .image-search {
@@ -411,7 +420,13 @@ onMounted(load)
   }
 
   .image-command-bar {
+    align-items: stretch;
     padding: 8px;
+    flex-direction: column;
+  }
+
+  .image-filter-note {
+    text-align: right;
   }
 
   .image-filters {

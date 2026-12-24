@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
 import ThemeSwitch from '../components/ThemeSwitch.vue'
@@ -8,22 +8,19 @@ import { api } from '../api'
 
 const route = useRoute()
 const router = useRouter()
-const drawerOpen = ref(false)
 const updateError = ref('')
+const updateCount = ref(0)
 
 const menu = [
-  { label: '容器管理', path: '/containers', icon: 'cube' as const },
-  { label: '镜像管理', path: '/images', icon: 'images' as const },
+  { label: '容器', path: '/containers', icon: 'cube' as const },
+  { label: '镜像', path: '/images', icon: 'images' as const },
 ]
 
-const title = computed(() => (route.meta.title as string | undefined) ?? '')
+function onUpdateCount(event: Event) {
+  updateCount.value = (event as CustomEvent<number>).detail
+}
 
-watch(
-  () => route.fullPath,
-  () => {
-    drawerOpen.value = false
-  },
-)
+window.addEventListener('container-updates-count', onUpdateCount)
 
 async function fetchUpdateError() {
   try {
@@ -36,11 +33,18 @@ async function fetchUpdateError() {
 
 onMounted(() => {
   void fetchUpdateError()
-  // 辅助容器可能在新面板启动后才退出，稍后再取一次
   setTimeout(() => {
     if (!updateError.value) void fetchUpdateError()
   }, 3000)
 })
+
+onUnmounted(() => {
+  window.removeEventListener('container-updates-count', onUpdateCount)
+})
+
+function goToUpdates() {
+  router.push({ path: '/containers', query: { filter: 'updatable' } })
+}
 
 function logout() {
   logoutAuth()
@@ -49,239 +53,209 @@ function logout() {
 </script>
 
 <template>
-  <div class="layout">
-    <aside class="sider" :class="{ open: drawerOpen }">
-      <div class="brand">
-        <div class="brand-logo">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
+  <div class="app-shell">
+    <header class="topbar">
+      <router-link class="brand" to="/containers">
+        <span class="brand-logo">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor" aria-hidden="true">
             <path
               d="M20.5 5A2.5 2.5 0 0 0 18 7.5 2.5 2.5 0 0 0 15.5 5H12v2a3 3 0 0 0 3 3h1.5v1.5H15A4.5 4.5 0 0 1 10.5 7V5H4a4 4 0 0 0-4 4v6a4 4 0 0 0 4 4h11a4 4 0 0 0 4-4v-5h2a3 3 0 0 0 3-3V5Z"
             />
           </svg>
-        </div>
-        <div>
-          <div class="brand-name">Docker 更新面板</div>
-          <div class="brand-sub">Container Update Panel</div>
-        </div>
-      </div>
-      <nav class="nav">
+        </span>
+        <span class="brand-copy">
+          <strong>Docker Panel</strong>
+          <small>更新与容器管理</small>
+        </span>
+      </router-link>
+
+      <nav class="primary-nav" aria-label="主导航">
         <router-link
-          v-for="m in menu"
-          :key="m.path"
-          :to="m.path"
-          class="nav-item"
-          :class="{ active: route.path === m.path }"
+          v-for="item in menu"
+          :key="item.path"
+          :to="item.path"
+          class="nav-tab"
+          :class="{ active: route.path === item.path }"
         >
-          <Icon :name="m.icon" :size="17" />
-          <span>{{ m.label }}</span>
+          <Icon :name="item.icon" :size="16" />
+          <span>{{ item.label }}</span>
         </router-link>
       </nav>
-      <div class="sider-footer">
-        <button class="btn btn-ghost btn-block" @click="logout">
+
+      <div class="topbar-actions">
+        <button class="update-pill" :class="{ active: updateCount > 0 }" type="button" @click="goToUpdates">
+          <span class="update-dot" />
+          <span class="update-label">{{ updateCount > 0 ? `${updateCount} 个可更新` : '检查更新' }}</span>
+        </button>
+        <ThemeSwitch />
+        <button class="logout-btn" type="button" title="退出登录" @click="logout">
           <Icon name="logout" :size="16" />
-          退出登录
+          <span>退出</span>
         </button>
       </div>
-    </aside>
-    <div v-if="drawerOpen" class="sider-mask" @click="drawerOpen = false" />
-    <div class="main">
-      <header class="topbar">
-        <div class="topbar-left">
-          <button class="menu-btn" aria-label="打开菜单" @click="drawerOpen = true">
-            <Icon name="menu" :size="20" />
-          </button>
-          <span class="topbar-title">{{ title }}</span>
-        </div>
-        <div class="topbar-actions">
-          <ThemeSwitch />
-          <span class="topbar-status"><span class="dot" />已连接 Docker</span>
-        </div>
-      </header>
-      <div v-if="updateError" class="notice">
-        <div class="notice-body">
-          <div class="notice-title">上次面板自更新失败</div>
-          <pre class="notice-text">{{ updateError }}</pre>
-        </div>
-        <button class="notice-close" aria-label="关闭" @click="updateError = ''">×</button>
+    </header>
+
+    <div v-if="updateError" class="notice">
+      <div class="notice-body">
+        <div class="notice-title">上次面板自更新失败</div>
+        <pre class="notice-text">{{ updateError }}</pre>
       </div>
-      <main class="content">
-        <router-view />
-      </main>
+      <button class="notice-close" aria-label="关闭" @click="updateError = ''">×</button>
     </div>
+
+    <main class="content">
+      <router-view />
+    </main>
   </div>
 </template>
 
 <style scoped>
-.layout {
+.app-shell {
   display: flex;
-  height: 100vh;
+  min-height: 100vh;
+  flex-direction: column;
   background: var(--bg);
 }
 
-.sider {
-  width: 216px;
-  flex-shrink: 0;
-  background: var(--sidebar-bg);
-  border-right: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  z-index: 60;
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  display: grid;
+  height: 64px;
+  flex: 0 0 64px;
+  grid-template-columns: minmax(180px, 1fr) auto minmax(260px, 1fr);
+  align-items: center;
+  gap: 24px;
+  padding: 0 max(24px, calc((100vw - 1440px) / 2 + 28px));
+  border-bottom: 1px solid var(--border);
+  background: var(--topbar-bg);
+  backdrop-filter: blur(18px);
 }
 
 .brand {
-  display: flex;
+  display: inline-flex;
+  width: fit-content;
   align-items: center;
-  gap: 11px;
-  padding: 18px 16px 15px;
+  gap: 10px;
+  color: var(--text);
+  text-decoration: none;
 }
 
 .brand-logo {
-  width: 36px;
-  height: 36px;
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  place-items: center;
   border-radius: 10px;
-  background: linear-gradient(135deg, #4285f4, #3f68dc);
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  background: linear-gradient(135deg, #3479ed, #315bc9);
   color: #fff;
-  flex-shrink: 0;
-  box-shadow: 0 6px 16px rgba(79, 140, 255, 0.24);
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.22);
 }
 
-.brand-name {
+.brand-copy {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+}
+
+.brand-copy strong {
   font-size: 14px;
-  font-weight: 600;
-  color: var(--text);
+  font-weight: 650;
+  letter-spacing: -0.1px;
 }
 
-.brand-sub {
-  font-size: 11px;
+.brand-copy small {
+  margin-top: 3px;
   color: var(--text-muted);
-  margin-top: 2px;
+  font-size: 10px;
 }
 
-.nav {
-  flex: 1;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
+.primary-nav {
+  display: inline-flex;
   gap: 4px;
-  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface-soft);
 }
 
-.nav-item {
-  display: flex;
+.nav-tab {
+  display: inline-flex;
+  height: 34px;
   align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  font-size: 13px;
+  gap: 7px;
+  padding: 0 14px;
+  border-radius: 8px;
   color: var(--text-dim);
+  font-size: 13px;
+  font-weight: 500;
   text-decoration: none;
-  transition: background 0.15s, color 0.15s;
+  transition: background 0.16s, color 0.16s, box-shadow 0.16s;
 }
 
-.nav-item:hover {
-  background: var(--surface-control-hover);
+.nav-tab:hover {
   color: var(--text);
 }
 
-.nav-item.active {
-  background: var(--primary-soft);
+.nav-tab.active {
+  background: var(--panel);
   color: var(--text-accent);
-  box-shadow: inset 3px 0 0 var(--primary), inset 0 0 0 1px var(--border);
-}
-
-.sider-footer {
-  padding: 14px;
-  border-top: 1px solid var(--border);
-}
-
-.sider-mask {
-  display: none;
-}
-
-.main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.topbar {
-  height: 60px;
-  flex-shrink: 0;
-  padding: 0 28px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--topbar-bg);
-  backdrop-filter: blur(14px);
-}
-
-.topbar-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--overlay) 12%, transparent), inset 0 0 0 1px var(--border);
 }
 
 .topbar-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
-.menu-btn {
-  display: none;
+.update-pill,
+.logout-btn {
+  display: inline-flex;
+  height: 34px;
   align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
+  gap: 7px;
+  padding: 0 10px;
   border: 1px solid var(--border);
-  background: var(--panel-2);
-  color: var(--text);
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.menu-btn:hover {
-  background: var(--panel-3);
-}
-
-.topbar-title {
-  font-size: 15px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.topbar-status {
-  font-size: 12px;
+  border-radius: 9px;
+  background: transparent;
   color: var(--text-dim);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: var(--success-soft);
-  border: 1px solid color-mix(in srgb, var(--success) 25%, transparent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
 }
 
-.dot {
+.update-pill:hover,
+.logout-btn:hover {
+  border-color: var(--border-light);
+  background: var(--surface-control-hover);
+  color: var(--text);
+}
+
+.update-pill.active {
+  border-color: color-mix(in srgb, var(--primary) 34%, transparent);
+  background: var(--primary-soft);
+  color: var(--text-accent);
+}
+
+.update-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--success);
-  box-shadow: 0 0 8px var(--success);
+  background: var(--text-muted);
+}
+
+.update-pill.active .update-dot {
+  background: var(--primary);
+  box-shadow: 0 0 0 4px var(--focus-ring);
 }
 
 .content {
+  width: 100%;
   flex: 1;
   overflow: auto;
   -webkit-overflow-scrolling: touch;
@@ -291,10 +265,11 @@ function logout() {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  margin: 12px 30px 0;
+  margin: 12px auto 0;
+  width: min(1384px, calc(100% - 48px));
   padding: 10px 14px;
-  border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+  border-radius: 10px;
   background: var(--danger-soft);
   font-size: 13px;
 }
@@ -305,75 +280,81 @@ function logout() {
 }
 
 .notice-title {
-  font-weight: 600;
-  color: var(--danger-text);
   margin-bottom: 4px;
+  color: var(--danger-text);
+  font-weight: 600;
 }
 
 .notice-text {
   margin: 0;
-  white-space: pre-wrap;
-  word-break: break-all;
+  color: var(--danger-text);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
   line-height: 1.6;
-  color: var(--danger-text);
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 
 .notice-close {
+  padding: 2px 4px;
+  border: 0;
   background: transparent;
-  border: none;
   color: var(--danger-text);
   font-size: 18px;
   line-height: 1;
   cursor: pointer;
-  padding: 2px 4px;
 }
 
 @media (max-width: 900px) {
-  .sider {
-    position: fixed;
-    top: 0;
-    left: 0;
-    bottom: 0;
-    width: 240px;
-    transform: translateX(-100%);
-    transition: transform 0.22s ease;
-    box-shadow: 16px 0 40px color-mix(in srgb, var(--overlay) 80%, transparent);
-  }
-
-  .sider.open {
-    transform: translateX(0);
-  }
-
-  .sider-mask {
-    display: block;
-    position: fixed;
-    inset: 0;
-    z-index: 50;
-    background: var(--overlay);
-    backdrop-filter: blur(2px);
-  }
-
-  .menu-btn {
-    display: inline-flex;
-  }
-
   .topbar {
-    padding: 0 16px;
-    height: 56px;
+    grid-template-columns: auto 1fr auto;
+    gap: 10px;
+    padding: 0 12px;
   }
 
-  .notice {
-    margin: 10px 14px 0;
+  .brand-copy {
+    display: none;
+  }
+
+  .primary-nav {
+    justify-self: center;
   }
 }
 
-@media (max-width: 480px) {
-  .topbar-status {
-    font-size: 0;
-    gap: 0;
-    padding: 6px;
+@media (max-width: 600px) {
+  .topbar {
+    height: 58px;
+    flex-basis: 58px;
+  }
+
+  .brand-logo {
+    width: 32px;
+    height: 32px;
+  }
+
+  .nav-tab {
+    padding: 0 10px;
+  }
+
+  .update-pill {
+    width: 32px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .update-label,
+  .logout-btn span {
+    display: none;
+  }
+
+  .logout-btn {
+    width: 32px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .notice {
+    width: calc(100% - 24px);
   }
 }
 </style>

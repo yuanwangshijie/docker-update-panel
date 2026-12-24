@@ -6,7 +6,7 @@ import jwt from '@fastify/jwt'
 import fastifyStatic from '@fastify/static'
 import type Docker from 'dockerode'
 import { z } from 'zod'
-import type { BatchInfo, ContainerInfo, ImageInfo, TaskInfo } from '@docker-update-panel/shared'
+import type { BatchInfo, ContainerDetail, ContainerInfo, ImageInfo, TaskInfo } from '@docker-update-panel/shared'
 import type { AppConfig } from './config.js'
 import { dockerErrorMessage } from './docker.js'
 import { checkUpdates, configureRegistryProxy } from './registry.js'
@@ -338,6 +338,47 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
     const updateMap = await checkUpdates(targets)
     const result = Object.fromEntries(containers.map((container) => [container.Id, updateMap[container.Id] ?? 'unknown']))
     return ok(result)
+  })
+
+  app.get('/api/container/:id', auth, async (req) => {
+    const { id } = parse(IdParam, req.params)
+    const info = await docker.getContainer(id).inspect()
+    const imageInfo = await docker.getImage(info.Image).inspect().catch(() => null)
+    const ports = Object.entries(info.NetworkSettings?.Ports ?? {}).flatMap(([target, bindings]) => {
+      const [containerPort, protocol = 'tcp'] = target.split('/')
+      if (!bindings?.length) return [{ containerPort, protocol }]
+      return bindings.map((binding) => ({
+        containerPort,
+        hostIp: binding.HostIp || undefined,
+        hostPort: binding.HostPort || undefined,
+        protocol,
+      }))
+    })
+    const detail: ContainerDetail = {
+      id: info.Id,
+      name: info.Name.replace(/^\//, ''),
+      image: info.Config.Image,
+      imageId: info.Image,
+      state: info.State.Status,
+      status: info.State.Status,
+      statusDetail: info.State.Status,
+      created: Math.floor(new Date(info.Created).getTime() / 1000),
+      updating: updatingContainers.has(info.Id),
+      localImage: !hasRemoteDigest(imageInfo),
+      startedAt: info.State.StartedAt,
+      finishedAt: info.State.FinishedAt,
+      restartCount: info.RestartCount,
+      ports,
+      mounts: (info.Mounts ?? []).map((mount: Record<string, unknown>) => ({
+        type: String(mount.Type ?? 'bind'),
+        source: String(mount.Source ?? ''),
+        destination: String(mount.Destination ?? ''),
+        readOnly: mount.RW === false,
+      })),
+      networks: Object.keys(info.NetworkSettings?.Networks ?? {}),
+      command: Array.isArray(info.Config.Cmd) ? info.Config.Cmd.map(String) : [],
+    }
+    return ok(detail)
   })
 
   for (const action of ['start', 'stop', 'restart'] as const) {

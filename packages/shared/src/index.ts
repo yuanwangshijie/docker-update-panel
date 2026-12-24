@@ -20,6 +20,31 @@ export interface ContainerInfo {
   localImage: boolean
 }
 
+export interface ContainerPort {
+  containerPort: string
+  hostIp?: string
+  hostPort?: string
+  protocol: string
+}
+
+export interface ContainerMount {
+  type: string
+  source: string
+  destination: string
+  readOnly: boolean
+}
+
+export interface ContainerDetail extends ContainerInfo {
+  statusDetail: string
+  startedAt?: string
+  finishedAt?: string
+  restartCount: number
+  ports: ContainerPort[]
+  mounts: ContainerMount[]
+  networks: string[]
+  command: string[]
+}
+
 export interface ImageInfo {
   id: string
   repoTags: string[]
