@@ -2196,10 +2196,15 @@ onUnmounted(() => {
     padding-inline: 9px;
   }
 
+  .heading-copy .eyebrow {
+    display: none;
+  }
+
   .summary-strip {
-    grid-template-columns: repeat(4, minmax(90px, 1fr));
-    overflow-x: auto;
-    padding-bottom: 2px;
+    grid-auto-flow: row;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    overflow: visible;
+    padding-bottom: 0;
   }
 
   .summary-strip button {
@@ -2209,6 +2214,13 @@ onUnmounted(() => {
   .container-page .command-bar {
     align-items: stretch;
     flex-direction: column;
+    gap: 0;
+  }
+
+  .container-page .command-left {
+    flex: none;
+    align-items: center;
+    flex-direction: row;
   }
 
   .active-filter {
@@ -2216,7 +2228,7 @@ onUnmounted(() => {
   }
 
   .check-meta {
-    text-align: right;
+    display: none;
   }
 
   .selection-bar {

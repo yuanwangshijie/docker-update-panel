@@ -85,6 +85,7 @@ function logout() {
       <div class="topbar-actions">
         <button class="update-pill" :class="{ active: updateCount > 0 }" type="button" @click="goToUpdates">
           <span class="update-dot" />
+          <span v-if="updateCount > 0" class="update-count">{{ updateCount }}</span>
           <span class="update-label">{{ updateCount > 0 ? `${updateCount} 个可更新` : '检查更新' }}</span>
         </button>
         <ThemeSwitch />
@@ -249,6 +250,12 @@ function logout() {
   background: var(--text-muted);
 }
 
+.update-count {
+  display: none;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
 .update-pill.active .update-dot {
   background: var(--primary);
   box-shadow: 0 0 0 4px var(--focus-ring);
@@ -323,8 +330,18 @@ function logout() {
 
 @media (max-width: 600px) {
   .topbar {
-    height: 58px;
-    flex-basis: 58px;
+    height: auto;
+    flex-basis: auto;
+    grid-template-areas:
+      'brand actions'
+      'nav nav';
+    grid-template-columns: 1fr auto;
+    gap: 8px 10px;
+    padding: 8px 12px 10px;
+  }
+
+  .brand {
+    grid-area: brand;
   }
 
   .brand-logo {
@@ -332,17 +349,48 @@ function logout() {
     height: 32px;
   }
 
+  .primary-nav {
+    display: grid;
+    width: 100%;
+    grid-area: nav;
+    grid-template-columns: repeat(2, 1fr);
+  }
+
   .nav-tab {
-    padding: 0 10px;
+    justify-content: center;
+    padding: 0 8px;
+  }
+
+  .topbar-actions {
+    grid-area: actions;
   }
 
   .update-pill {
-    width: 32px;
+    width: auto;
+    min-width: 32px;
     justify-content: center;
+    padding: 0 8px;
+  }
+
+  .update-pill.active {
+    width: 32px;
     padding: 0;
   }
 
-  .update-label,
+  .update-dot {
+    display: none;
+  }
+
+  .update-count {
+    display: inline;
+  }
+
+  .update-pill:not(.active) .update-label {
+    display: inline;
+    font-size: 11px;
+  }
+
+  .update-pill.active .update-label,
   .logout-btn span {
     display: none;
   }
