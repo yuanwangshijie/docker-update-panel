@@ -4,6 +4,8 @@ import { useRouter } from 'vue-router'
 import { api } from '../api'
 import { setToken } from '../auth'
 import ThemeSwitch from '../components/ThemeSwitch.vue'
+import Icon from '../components/Icon.vue'
+import { GITHUB_REPO_URL } from '../constants'
 import { toast } from '../composables/toast'
 import type { LoginResp } from '@docker-update-panel/shared'
 
@@ -58,6 +60,10 @@ async function submit() {
         <span v-if="loading" class="spinner" />
         登录
       </button>
+      <a class="repo-link" :href="GITHUB_REPO_URL" target="_blank" rel="noopener noreferrer">
+        <Icon name="github" :size="15" />
+        <span>查看 GitHub 仓库</span>
+      </a>
     </form>
   </div>
 </template>
@@ -116,5 +122,19 @@ async function submit() {
   margin: 0 0 6px;
   font-size: 13px;
   color: var(--text-dim);
+}
+.repo-link {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  gap: 6px;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-decoration: none;
+  transition: color 0.15s;
+}
+.repo-link:hover {
+  color: var(--text-accent);
 }
 </style>

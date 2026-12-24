@@ -5,6 +5,7 @@ import Icon from '../components/Icon.vue'
 import ThemeSwitch from '../components/ThemeSwitch.vue'
 import { logout as logoutAuth } from '../auth'
 import { api } from '../api'
+import { GITHUB_REPO_URL } from '../constants'
 
 const route = useRoute()
 const router = useRouter()
@@ -89,6 +90,17 @@ function logout() {
           <span class="update-label">{{ updateCount > 0 ? `${updateCount} 个可更新` : '检查更新' }}</span>
         </button>
         <ThemeSwitch />
+        <a
+          class="github-link"
+          :href="GITHUB_REPO_URL"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="GitHub 仓库"
+          aria-label="打开 GitHub 仓库"
+        >
+          <Icon name="github" :size="16" />
+          <span>GitHub</span>
+        </a>
         <button class="logout-btn" type="button" title="退出登录" @click="logout">
           <Icon name="logout" :size="16" />
           <span>退出</span>
@@ -214,6 +226,7 @@ function logout() {
 }
 
 .update-pill,
+.github-link,
 .logout-btn {
   display: inline-flex;
   height: 34px;
@@ -227,10 +240,12 @@ function logout() {
   font: inherit;
   font-size: 12px;
   cursor: pointer;
+  text-decoration: none;
   transition: border-color 0.15s, background 0.15s, color 0.15s;
 }
 
 .update-pill:hover,
+.github-link:hover,
 .logout-btn:hover {
   border-color: var(--border-light);
   background: var(--surface-control-hover);
@@ -399,6 +414,16 @@ function logout() {
     width: 32px;
     justify-content: center;
     padding: 0;
+  }
+
+  .github-link {
+    width: 32px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .github-link span {
+    display: none;
   }
 
   .notice {
