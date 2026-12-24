@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Icon from '../components/Icon.vue'
+import ThemeSwitch from '../components/ThemeSwitch.vue'
 import { logout as logoutAuth } from '../auth'
 import { api } from '../api'
 
@@ -91,7 +92,10 @@ function logout() {
           </button>
           <span class="topbar-title">{{ title }}</span>
         </div>
-        <span class="topbar-status"><span class="dot" />已连接 Docker</span>
+        <div class="topbar-actions">
+          <ThemeSwitch />
+          <span class="topbar-status"><span class="dot" />已连接 Docker</span>
+        </div>
       </header>
       <div v-if="updateError" class="notice">
         <div class="notice-body">
@@ -117,7 +121,7 @@ function logout() {
 .sider {
   width: 216px;
   flex-shrink: 0;
-  background: rgba(12, 18, 27, 0.96);
+  background: var(--sidebar-bg);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -178,14 +182,14 @@ function logout() {
 }
 
 .nav-item:hover {
-  background: rgba(132, 160, 196, 0.07);
+  background: var(--surface-control-hover);
   color: var(--text);
 }
 
 .nav-item.active {
-  background: rgba(79, 140, 255, 0.12);
-  color: #a9c5ff;
-  box-shadow: inset 3px 0 0 var(--primary), inset 0 0 0 1px rgba(79, 140, 255, 0.12);
+  background: var(--primary-soft);
+  color: var(--text-accent);
+  box-shadow: inset 3px 0 0 var(--primary), inset 0 0 0 1px var(--border);
 }
 
 .sider-footer {
@@ -213,7 +217,7 @@ function logout() {
   justify-content: space-between;
   gap: 12px;
   border-bottom: 1px solid var(--border);
-  background: rgba(10, 15, 22, 0.78);
+  background: var(--topbar-bg);
   backdrop-filter: blur(14px);
 }
 
@@ -222,6 +226,12 @@ function logout() {
   align-items: center;
   gap: 10px;
   min-width: 0;
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .menu-btn {
@@ -259,8 +269,8 @@ function logout() {
   white-space: nowrap;
   padding: 4px 10px;
   border-radius: 999px;
-  background: rgba(53, 201, 150, 0.08);
-  border: 1px solid rgba(53, 201, 150, 0.2);
+  background: var(--success-soft);
+  border: 1px solid color-mix(in srgb, var(--success) 25%, transparent);
 }
 
 .dot {
@@ -284,8 +294,8 @@ function logout() {
   margin: 12px 30px 0;
   padding: 10px 14px;
   border-radius: 10px;
-  border: 1px solid rgba(239, 68, 68, 0.4);
-  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+  background: var(--danger-soft);
   font-size: 13px;
 }
 
@@ -296,7 +306,7 @@ function logout() {
 
 .notice-title {
   font-weight: 600;
-  color: #fca5a5;
+  color: var(--danger-text);
   margin-bottom: 4px;
 }
 
@@ -307,13 +317,13 @@ function logout() {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
   line-height: 1.6;
-  color: #fecaca;
+  color: var(--danger-text);
 }
 
 .notice-close {
   background: transparent;
   border: none;
-  color: #fca5a5;
+  color: var(--danger-text);
   font-size: 18px;
   line-height: 1;
   cursor: pointer;
@@ -329,7 +339,7 @@ function logout() {
     width: 240px;
     transform: translateX(-100%);
     transition: transform 0.22s ease;
-    box-shadow: 16px 0 40px rgba(0, 0, 0, 0.45);
+    box-shadow: 16px 0 40px color-mix(in srgb, var(--overlay) 80%, transparent);
   }
 
   .sider.open {
@@ -341,7 +351,7 @@ function logout() {
     position: fixed;
     inset: 0;
     z-index: 50;
-    background: rgba(4, 4, 8, 0.6);
+    background: var(--overlay);
     backdrop-filter: blur(2px);
   }
 

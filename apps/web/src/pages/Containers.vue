@@ -745,7 +745,7 @@ onUnmounted(() => {
   padding: 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  background: rgba(15, 21, 30, 0.82);
+  background: var(--surface-command);
 }
 
 .command-left,
@@ -769,14 +769,14 @@ onUnmounted(() => {
   padding: 0 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: rgba(7, 12, 19, 0.72);
+  background: var(--surface-input);
   color: var(--text-muted);
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 
 .search-box:focus-within {
-  border-color: rgba(79, 140, 255, 0.55);
-  box-shadow: 0 0 0 3px rgba(79, 140, 255, 0.1);
+  border-color: color-mix(in srgb, var(--primary) 55%, transparent);
+  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
 .search-input {
@@ -799,7 +799,7 @@ onUnmounted(() => {
   padding: 3px;
   border: 1px solid var(--border);
   border-radius: 9px;
-  background: rgba(7, 12, 19, 0.55);
+  background: var(--surface-soft);
 }
 
 .segmented button {
@@ -826,8 +826,8 @@ onUnmounted(() => {
 
 .segmented button.active {
   background: var(--panel-3);
-  color: #dce9ff;
-  box-shadow: inset 0 0 0 1px rgba(79, 140, 255, 0.2);
+  color: var(--text-accent-muted);
+  box-shadow: inset 0 0 0 1px var(--border-light);
 }
 
 .actions-column {
@@ -863,7 +863,7 @@ onUnmounted(() => {
 
 .identity-mark.success {
   background: var(--success);
-  box-shadow: 0 0 10px rgba(53, 201, 150, 0.3);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--success) 30%, transparent);
 }
 
 .identity-mark.info {
@@ -886,7 +886,7 @@ onUnmounted(() => {
   display: block;
   max-width: 270px;
   overflow: hidden;
-  color: #b9c6d8;
+  color: var(--text-image);
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -909,23 +909,23 @@ onUnmounted(() => {
 }
 
 .runtime-state.success {
-  color: #55d7a5;
+  color: var(--success-text);
 }
 
 .runtime-state.info {
-  color: #79aaff;
+  color: var(--text-accent);
 }
 
 .runtime-state.warning {
-  color: #f3c160;
+  color: var(--warning-text);
 }
 
 .runtime-state.error {
-  color: #f3807d;
+  color: var(--danger-text);
 }
 
 .row-updating td {
-  background: rgba(79, 140, 255, 0.055) !important;
+  background: var(--surface-hover) !important;
 }
 
 .row-updating td:first-child {
@@ -956,7 +956,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 16px;
   height: 62px;
-  border-bottom: 1px solid rgba(132, 160, 196, 0.08);
+  border-bottom: 1px solid var(--border);
 }
 
 .skeleton-row:last-child {
@@ -966,7 +966,7 @@ onUnmounted(() => {
 .skeleton {
   height: 12px;
   border-radius: 999px;
-  background: linear-gradient(90deg, rgba(132, 160, 196, 0.08), rgba(132, 160, 196, 0.18), rgba(132, 160, 196, 0.08));
+  background: linear-gradient(90deg, var(--skeleton-base), var(--skeleton-shine), var(--skeleton-base));
   background-size: 220% 100%;
   animation: shimmer 1.4s ease infinite;
 }
@@ -1016,8 +1016,8 @@ onUnmounted(() => {
   place-items: center;
   border: 1px solid var(--border);
   border-radius: 16px;
-  background: rgba(79, 140, 255, 0.07);
-  color: #6e91cc;
+  background: var(--primary-soft);
+  color: var(--text-accent);
 }
 
 .mobile-cards {
@@ -1037,8 +1037,8 @@ onUnmounted(() => {
   overflow: hidden;
   border: 1px solid var(--border-light);
   border-radius: 12px;
-  background: #131d29;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.48);
+  background: var(--menu-bg);
+  box-shadow: var(--shadow-panel);
 }
 
 .action-menu-heading {
@@ -1092,11 +1092,11 @@ onUnmounted(() => {
 }
 
 .action-menu button.danger {
-  color: #f58d8a;
+  color: var(--danger-text);
 }
 
 .action-menu button.danger:hover {
-  background: rgba(239, 100, 97, 0.1);
+  background: var(--danger-soft);
 }
 
 .update-dialog {
@@ -1120,12 +1120,12 @@ onUnmounted(() => {
   padding: 12px 13px;
   border: 1px solid var(--border);
   border-radius: 10px;
-  background: rgba(7, 12, 19, 0.55);
+  background: var(--surface-soft);
 }
 
 .summary-block.target {
-  border-color: rgba(79, 140, 255, 0.24);
-  background: rgba(79, 140, 255, 0.07);
+  border-color: color-mix(in srgb, var(--primary) 24%, transparent);
+  background: var(--primary-soft);
 }
 
 .summary-block strong {
@@ -1169,7 +1169,7 @@ onUnmounted(() => {
   padding: 14px;
   border: 1px solid var(--border);
   border-radius: 12px;
-  background: rgba(7, 12, 19, 0.42);
+  background: var(--surface-deep);
 }
 
 .task-head {
@@ -1222,30 +1222,30 @@ onUnmounted(() => {
 }
 
 .update-step.done .step-index {
-  border-color: rgba(53, 201, 150, 0.35);
-  background: rgba(53, 201, 150, 0.12);
-  color: #61d8ad;
+  border-color: color-mix(in srgb, var(--success) 35%, transparent);
+  background: var(--success-soft);
+  color: var(--success-text);
 }
 
 .update-step.active {
-  color: #b8d0ff;
+  color: var(--text-accent);
 }
 
 .update-step.active .step-index {
-  border-color: rgba(79, 140, 255, 0.55);
-  background: rgba(79, 140, 255, 0.18);
-  color: #8eb6ff;
-  box-shadow: 0 0 0 4px rgba(79, 140, 255, 0.08);
+  border-color: color-mix(in srgb, var(--primary) 55%, transparent);
+  background: var(--primary-soft-hover);
+  color: var(--text-accent);
+  box-shadow: 0 0 0 4px var(--focus-ring);
 }
 
 .update-step.error {
-  color: #f4a09e;
+  color: var(--danger-text);
 }
 
 .update-step.error .step-index {
-  border-color: rgba(239, 100, 97, 0.45);
-  background: rgba(239, 100, 97, 0.16);
-  color: #f4a09e;
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+  background: var(--danger-soft);
+  color: var(--danger-text);
 }
 
 .task-message {
@@ -1256,18 +1256,18 @@ onUnmounted(() => {
 }
 
 .task-message.success {
-  background: rgba(53, 201, 150, 0.1);
-  color: #70dcb5;
+  background: var(--success-soft);
+  color: var(--success-text);
 }
 
 .task-message.warning {
-  background: rgba(242, 184, 75, 0.1);
-  color: #f2c66d;
+  background: var(--warning-soft);
+  color: var(--warning-text);
 }
 
 .task-message.error {
-  background: rgba(239, 100, 97, 0.1);
-  color: #f4a09e;
+  background: var(--danger-soft);
+  color: var(--danger-text);
 }
 
 .log-toggle {
@@ -1404,13 +1404,13 @@ onUnmounted(() => {
     padding: 13px;
     border: 1px solid var(--border);
     border-radius: 12px;
-    background: rgba(17, 25, 35, 0.94);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.13);
+    background: var(--surface-card);
+    box-shadow: 0 8px 24px var(--shadow-panel);
   }
 
   .container-card.updating {
-    border-color: rgba(79, 140, 255, 0.42);
-    box-shadow: inset 3px 0 0 var(--primary), 0 8px 24px rgba(0, 0, 0, 0.13);
+    border-color: color-mix(in srgb, var(--primary) 42%, transparent);
+    box-shadow: inset 3px 0 0 var(--primary), 0 8px 24px var(--shadow-panel);
   }
 
   .card-head,
@@ -1430,7 +1430,7 @@ onUnmounted(() => {
     overflow: hidden;
     padding: 7px 9px;
     border-radius: 7px;
-    background: rgba(7, 12, 19, 0.6);
+    background: var(--surface-code);
     color: var(--text-dim);
     font-size: 11px;
     text-overflow: ellipsis;

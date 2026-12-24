@@ -188,7 +188,7 @@ onMounted(load)
   padding: 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  background: rgba(15, 21, 30, 0.82);
+  background: var(--surface-command);
 }
 
 .image-search {
@@ -200,13 +200,13 @@ onMounted(load)
   padding: 0 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: rgba(7, 12, 19, 0.72);
+  background: var(--surface-input);
   color: var(--text-muted);
 }
 
 .image-search:focus-within {
-  border-color: rgba(79, 140, 255, 0.55);
-  box-shadow: 0 0 0 3px rgba(79, 140, 255, 0.1);
+  border-color: color-mix(in srgb, var(--primary) 55%, transparent);
+  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
 .image-search input {
@@ -229,7 +229,7 @@ onMounted(load)
   padding: 3px;
   border: 1px solid var(--border);
   border-radius: 9px;
-  background: rgba(7, 12, 19, 0.55);
+  background: var(--surface-soft);
 }
 
 .image-filters button {
@@ -249,7 +249,7 @@ onMounted(load)
 
 .image-filters button.active {
   background: var(--panel-3);
-  color: #dce9ff;
+  color: var(--text-accent-muted);
 }
 
 .image-command-bar > .btn {
@@ -267,7 +267,7 @@ onMounted(load)
   display: block;
   max-width: 360px;
   overflow: hidden;
-  color: #c0cede;
+  color: var(--text-code);
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -302,7 +302,7 @@ onMounted(load)
 }
 
 .table tbody tr.unused td:first-child {
-  box-shadow: inset 3px 0 0 rgba(242, 184, 75, 0.55);
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--warning) 55%, transparent);
 }
 
 .image-empty {
@@ -331,8 +331,8 @@ onMounted(load)
   place-items: center;
   border: 1px solid var(--border);
   border-radius: 16px;
-  background: rgba(79, 140, 255, 0.07);
-  color: #6e91cc;
+  background: var(--primary-soft);
+  color: var(--text-accent);
 }
 
 .image-skeleton {
@@ -344,13 +344,13 @@ onMounted(load)
   align-items: center;
   gap: 18px;
   height: 62px;
-  border-bottom: 1px solid rgba(132, 160, 196, 0.08);
+  border-bottom: 1px solid var(--border);
 }
 
 .skeleton {
   height: 12px;
   border-radius: 999px;
-  background: linear-gradient(90deg, rgba(132, 160, 196, 0.08), rgba(132, 160, 196, 0.18), rgba(132, 160, 196, 0.08));
+  background: linear-gradient(90deg, var(--skeleton-base), var(--skeleton-shine), var(--skeleton-base));
   background-size: 220% 100%;
   animation: image-shimmer 1.4s ease infinite;
 }
@@ -446,8 +446,8 @@ onMounted(load)
     padding: 13px;
     border: 1px solid var(--border);
     border-radius: 12px;
-    background: rgba(17, 25, 35, 0.94);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.13);
+    background: var(--surface-card);
+    box-shadow: 0 8px 24px var(--shadow-panel);
   }
 
   .image-card-head {
@@ -467,7 +467,7 @@ onMounted(load)
     gap: 6px 12px;
     padding: 8px 9px;
     border-radius: 7px;
-    background: rgba(7, 12, 19, 0.6);
+    background: var(--surface-code);
     color: var(--text-muted);
     font-size: 11px;
   }

@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api'
 import { setToken } from '../auth'
+import ThemeSwitch from '../components/ThemeSwitch.vue'
 import { toast } from '../composables/toast'
 import type { LoginResp } from '@docker-update-panel/shared'
 
@@ -33,6 +34,7 @@ async function submit() {
 
 <template>
   <div class="login-page">
+    <ThemeSwitch class="login-theme" />
     <form class="login-card" @submit.prevent="submit">
       <div class="login-logo">
         <svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor" aria-hidden="true">
@@ -62,23 +64,29 @@ async function submit() {
 
 <style scoped>
 .login-page {
+  position: relative;
   min-height: 100vh;
   padding: 16px;
   display: flex;
   align-items: center;
   justify-content: center;
   background:
-    radial-gradient(650px circle at 15% 15%, rgba(79, 140, 255, 0.12), transparent 60%),
-    #0a0f16;
+    radial-gradient(650px circle at 15% 15%, var(--body-glow), transparent 60%),
+    var(--bg);
+}
+.login-theme {
+  position: absolute;
+  top: 16px;
+  right: 16px;
 }
 .login-card {
   width: 100%;
   max-width: 380px;
   padding: 36px 32px 32px;
   border-radius: 16px;
-  background: rgba(17, 26, 37, 0.96);
+  background: var(--surface-panel);
   border: 1px solid var(--border-light);
-  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.48);
+  box-shadow: var(--shadow-panel);
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -102,7 +110,7 @@ async function submit() {
 .login-card h1 {
   margin: 4px 0 0;
   font-size: 20px;
-  color: #f3f4f6;
+  color: var(--text);
 }
 .login-sub {
   margin: 0 0 6px;
