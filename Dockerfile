@@ -13,9 +13,11 @@ RUN pnpm --filter @docker-update-panel/web build \
 
 FROM node:22-alpine
 WORKDIR /app
+ARG BUILD_ID=dev
 ENV NODE_ENV=production \
     PORT=25173 \
-    WEB_DIST=/app/apps/web/dist
+    WEB_DIST=/app/apps/web/dist \
+    BUILD_ID=${BUILD_ID}
 COPY --from=builder /app /app
 WORKDIR /app/apps/server
 EXPOSE 25173

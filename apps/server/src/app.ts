@@ -181,6 +181,8 @@ export function buildApp(config: AppConfig, docker: Docker): FastifyInstance {
   })
   const auth = { preHandler: [app.authenticate] }
 
+  app.get('/api/version', async () => ok({ version: config.buildId }))
+
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof HttpError) {
       return reply.code(err.statusCode).send({ code: err.statusCode, msg: err.message })

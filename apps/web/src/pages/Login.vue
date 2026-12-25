@@ -137,4 +137,19 @@ async function submit() {
 .repo-link:hover {
   color: var(--text-accent);
 }
+
+@media (min-width: 769px) {
+  .login-card {
+    max-width: 410px;
+    padding: 40px 36px 34px;
+  }
+
+  .login-card h1 {
+    font-size: 22px;
+  }
+
+  .login-sub {
+    font-size: 14px;
+  }
+}
 </style>

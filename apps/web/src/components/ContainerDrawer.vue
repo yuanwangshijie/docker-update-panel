@@ -3,6 +3,7 @@ import type { ContainerDetail, ContainerInfo } from '@docker-update-panel/shared
 import { formatTime } from '../utils/format'
 
 defineProps<{
+  show: boolean
   target: ContainerInfo | null
   detail: ContainerDetail | null
   loading: boolean
@@ -38,7 +39,7 @@ const stateLabels: Record<string, string> = {
 
 <template>
   <Teleport to="body">
-    <div v-if="target" class="drawer-layer" @click.self="emit('close')">
+    <div v-if="show && target" class="drawer-layer" @click.self="emit('close')">
       <aside class="container-drawer" aria-label="容器详情">
         <header class="drawer-header">
           <div class="drawer-title">
@@ -449,5 +450,50 @@ const stateLabels: Record<string, string> = {
 
 @keyframes drawer-rise {
   from { transform: translateY(24px); opacity: 0.6; }
+}
+
+@media (min-width: 769px) {
+  .container-drawer {
+    width: min(540px, 46vw);
+  }
+
+  .drawer-header {
+    padding: 22px 24px 18px;
+  }
+
+  .drawer-icon {
+    width: 42px;
+    height: 42px;
+  }
+
+  .drawer-title h2 {
+    font-size: 20px;
+  }
+
+  .drawer-body {
+    padding: 20px 24px 28px;
+  }
+
+  .detail-hero p,
+  .detail-list dt,
+  .detail-chip,
+  .mount-row {
+    font-size: 12px;
+  }
+
+  .detail-list dd,
+  .detail-empty,
+  .runtime-state {
+    font-size: 13px;
+  }
+
+  .detail-list > div {
+    grid-template-columns: 86px minmax(0, 1fr);
+    padding: 12px 14px;
+  }
+
+  .drawer-footer {
+    padding: 15px 24px;
+  }
 }
 </style>

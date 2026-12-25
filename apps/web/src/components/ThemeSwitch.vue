@@ -93,4 +93,18 @@ svg {
     display: none;
   }
 }
+
+@media (min-width: 769px) {
+  button {
+    height: 32px;
+    gap: 6px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
+  svg {
+    width: 15px;
+    height: 15px;
+  }
+}
 </style>

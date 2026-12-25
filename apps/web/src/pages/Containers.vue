@@ -9,6 +9,7 @@ import ContainerDrawer from '../components/ContainerDrawer.vue'
 import Modal from '../components/Modal.vue'
 import { toast } from '../composables/toast'
 import { confirmDialog } from '../composables/confirm'
+import { watchForPanelRestart } from '../version'
 
 const route = useRoute()
 const list = ref<ContainerInfo[]>([])
@@ -453,7 +454,8 @@ function pollTask(taskId: string) {
           await load(true)
         } else if (selfUpdating.value && t.status === 'success') {
           restarting.value = true
-          toast.info('面板正在重启更新，请稍后手动刷新页面')
+          toast.info('面板正在重启更新，更新完成后页面将自动刷新')
+          void watchForPanelRestart()
         } else if (t.status === 'success') {
           toast.success('容器更新完成')
           await load()
@@ -470,7 +472,8 @@ function pollTask(taskId: string) {
       stopPolling()
       if (selfUpdating.value) {
         restarting.value = true
-        toast.info('面板正在重启更新，请稍后手动刷新页面')
+        toast.info('面板正在重启更新，更新完成后页面将自动刷新')
+        void watchForPanelRestart()
       } else {
         toast.error(err instanceof Error ? err.message : '查询进度失败')
         void load(true)
@@ -734,6 +737,7 @@ onUnmounted(() => {
     </div>
 
         <ContainerDrawer
+      :show="detailVisible"
       :target="detailTarget"
       :detail="detail"
       :loading="detailLoading"
@@ -807,7 +811,7 @@ onUnmounted(() => {
             </div>
           </div>
           <div v-else class="task-message success">当前镜像已经是最新版本，无需重建容器。</div>
-          <div v-if="restarting" class="task-message warning">辅助容器正在接管更新，请稍后手动刷新页面。</div>
+          <div v-if="restarting" class="task-message warning">辅助容器正在接管更新，更新完成后页面将自动刷新。</div>
           <div v-else-if="task.status === 'error'" class="task-message error">{{ task.error ?? '更新失败' }}</div>
           <button class="log-toggle" @click="logsExpanded = !logsExpanded"><span>{{ logsExpanded ? '收起详细日志' : '查看详细日志' }}</span><small>{{ task.logs.length }} 条</small></button>
           <div v-show="logsExpanded" ref="logBox" class="log-box">{{ task.logs.join('\n') || '等待日志...' }}</div>
@@ -1910,5 +1914,118 @@ onUnmounted(() => {
     justify-content: flex-end;
   }
 
+}
+
+@media (min-width: 769px) {
+  .heading-copy h1 {
+    margin: 5px 0;
+    font-size: 28px;
+  }
+
+  .heading-copy p {
+    font-size: 13px;
+  }
+
+  .summary-strip {
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+
+  .summary-strip button {
+    padding: 12px 14px;
+    border-radius: 11px;
+    font-size: 13px;
+  }
+
+  .summary-strip strong {
+    font-size: 18px;
+  }
+
+  .container-page .command-bar {
+    min-height: 54px;
+    padding: 8px 11px;
+  }
+
+  .active-filter,
+  .check-meta {
+    font-size: 12px;
+  }
+
+  .selection-bar {
+    margin-bottom: 12px;
+    padding: 10px 12px 10px 15px;
+    font-size: 13px;
+  }
+
+  .container-table {
+    min-width: 1160px;
+  }
+
+  .row-checkbox {
+    width: 17px;
+    height: 17px;
+  }
+
+  .identity-mark {
+    width: 4px;
+    height: 32px;
+  }
+
+  .image-ref {
+    max-width: 310px;
+    font-size: 13px;
+  }
+
+  .runtime-state {
+    gap: 7px;
+    font-size: 13px;
+  }
+
+  .runtime-state i {
+    width: 7px;
+    height: 7px;
+  }
+
+  .row-actions {
+    gap: 7px;
+  }
+
+  .more-button {
+    min-width: 58px;
+  }
+
+  .action-menu {
+    width: 220px;
+  }
+
+  .action-menu-heading span,
+  .action-menu button span {
+    font-size: 14px;
+  }
+
+  .action-menu-heading small,
+  .action-menu button small {
+    font-size: 12px;
+  }
+
+  .summary-block strong {
+    font-size: 14px;
+  }
+
+  .summary-block code,
+  .summary-block small,
+  .form-field small {
+    font-size: 12px;
+  }
+
+  .task-head strong {
+    font-size: 15px;
+  }
+
+  .task-message,
+  .log-toggle,
+  .update-note {
+    font-size: 13px;
+  }
 }
 </style>

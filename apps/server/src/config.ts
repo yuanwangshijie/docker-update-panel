@@ -5,6 +5,7 @@ export interface AppConfig {
   dockerHost: string
   webDist: string
   trustProxy: boolean | string
+  buildId: string
 }
 
 function parseTrustProxy(value: string | undefined): boolean | string {
@@ -27,5 +28,6 @@ export function loadConfig(): AppConfig {
     dockerHost: process.env.DOCKER_HOST ?? '',
     webDist: process.env.WEB_DIST ?? '',
     trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
+    buildId: process.env.BUILD_ID?.trim() || 'dev',
   }
 }

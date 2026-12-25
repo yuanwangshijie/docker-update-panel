@@ -430,4 +430,41 @@ function logout() {
     width: calc(100% - 24px);
   }
 }
+
+@media (min-width: 769px) {
+  .topbar {
+    height: 68px;
+    flex-basis: 68px;
+  }
+
+  .brand-logo {
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+  }
+
+  .brand-copy strong {
+    font-size: 15px;
+  }
+
+  .brand-copy small {
+    font-size: 11px;
+  }
+
+  .nav-tab {
+    height: 38px;
+    gap: 8px;
+    padding: 0 18px;
+    font-size: 14px;
+  }
+
+  .update-pill,
+  .github-link,
+  .logout-btn {
+    height: 38px;
+    gap: 8px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+}
 </style>
