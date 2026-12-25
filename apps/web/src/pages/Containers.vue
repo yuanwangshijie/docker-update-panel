@@ -66,6 +66,7 @@ const filtered = computed(() => {
 
 const selectableRows = computed(() => filtered.value.filter((row) => canUpdate(row) && !row.updating))
 const selectedCount = computed(() => selectedIds.value.length)
+const batchRunning = computed(() => list.value.some((row) => row.updating))
 const allFilteredSelected = computed(
   () => selectableRows.value.length > 0 && selectableRows.value.every((row) => selectedIds.value.includes(row.id)),
 )
@@ -240,6 +241,18 @@ async function batchUpdate() {
   } finally {
     batchStarting.value = false
   }
+}
+
+async function updateAll() {
+  const ids = list.value.filter((container) => canUpdate(container) && !container.updating).map((container) => container.id)
+  if (!ids.length || batchStarting.value || batchRunning.value) return
+  const confirmed = await confirmDialog({
+    title: '一键更新',
+    content: `确定更新全部 ${ids.length} 个可更新容器？更新期间相关服务可能短暂中断。`,
+  })
+  if (!confirmed) return
+  selectedIds.value = ids
+  await batchUpdate()
 }
 
 const actionMenu = ref<{ row: ContainerInfo; style: CSSProperties } | null>(null)
@@ -524,6 +537,14 @@ onUnmounted(() => {
         <p>查看运行状态、检查镜像更新并控制容器生命周期。</p>
       </div>
       <div class="heading-actions">
+        <button
+          class="btn btn-sm btn-primary"
+          :disabled="updatableCount === 0 || batchStarting || batchRunning || checking || loading"
+          @click="updateAll"
+        >
+          <span v-if="batchStarting" class="spinner" />
+          一键更新{{ updatableCount > 0 ? ` ${updatableCount}` : '' }}
+        </button>
         <button class="btn btn-sm" :disabled="checking || loading" @click="checkUpdates(true)">
           <span v-if="checking" class="spinner" />
           {{ checking ? '检测中' : '检测更新' }}
